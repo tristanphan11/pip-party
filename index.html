@@ -70,8 +70,10 @@ function button(s, x, y, label, cb, w = 200, fill = 0xff6b4a) {
   draw(false);
   const t = txt(s, 0, 0, label, 24, '#ffffff');
   c.add([g, t]).setSize(w, 52).setInteractive({ useHandCursor: true });
-  c.on('pointerover', () => draw(true)).on('pointerout', () => draw(false));
-  c.on('pointerdown', (p, lx, ly, e) => { e && e.stopPropagation(); cb(); });
+  c.on('pointerover', () => { draw(true); s.tweens.add({ targets: c, scale: 1.06, duration: 120, ease: 'Back.out' }); })
+   .on('pointerout', () => { draw(false); s.tweens.add({ targets: c, scale: 1, duration: 120 }); });
+  c.on('pointerdown', (p, lx, ly, e) => { e && e.stopPropagation(); c.setScale(0.92); s.tweens.add({ targets: c, scale: 1, duration: 160, ease: 'Back.out' }); cb(); });
+  c.setScale(0.6); s.tweens.add({ targets: c, scale: 1, duration: 260, ease: 'Back.out' });
   return c;
 }
 
@@ -187,6 +189,45 @@ function makeTextures(s) {
   g = s.make.graphics({ add: false });
   for (let r = 50; r > 0; r -= 5) g.fillStyle(0xffffff, 0.12).fillCircle(50, 50, r);
   g.generateTexture('glow', 100, 100); g.destroy();
+  g = s.make.graphics({ add: false }); g.fillStyle(0xffffff).fillCircle(6, 6, 6); g.generateTexture('spark', 12, 12); g.destroy();
+  g = s.make.graphics({ add: false }); g.fillStyle(0xffffff).fillRect(0, 0, 8, 12); g.generateTexture('confetti', 8, 12); g.destroy();
+  g = s.make.graphics({ add: false }); for (let r = 14; r > 0; r -= 2) g.fillStyle(0xffffff, 0.16).fillCircle(14, 14, r); g.generateTexture('puff', 28, 28); g.destroy();
+}
+
+/* ---------------- Juice: particles and little pops ---------------- */
+const PARTY = [0xff6b4a, 0xffd23f, 0x4cc9f0, 0x8ac926, 0x9b5de5, 0xff5dc8];
+const FX = {
+  /* One-shot burst. put() adds the emitter to the right layer on the board (world vs UI). */
+  burst(s, x, y, o = {}, put = e => e) {
+    const e = s.add.particles(x, y, o.tex || 'spark', {
+      speed: o.speed || { min: 120, max: 320 }, angle: o.angle || { min: 0, max: 360 }, lifespan: o.life || 700,
+      scale: o.scale || { start: 0.9, end: 0 }, alpha: { start: 1, end: 0 }, gravityY: o.gravity != null ? o.gravity : 400,
+      rotate: o.tex === 'confetti' ? { min: 0, max: 360 } : 0, tint: o.tint || PARTY, emitting: false
+    });
+    put(e); e.setDepth(o.depth || 40); e.explode(o.count || 18);
+    s.time.delayedCall((o.life || 700) + 200, () => e.destroy());
+    return e;
+  },
+  confetti(s, x, y, put, count = 46) { return FX.burst(s, x, y, { tex: 'confetti', count, speed: { min: 200, max: 520 }, angle: { min: 200, max: 340 }, life: 1500, gravity: 600, scale: { start: 1, end: 0.6 } }, put); },
+  puff(s, x, y, put) { return FX.burst(s, x, y, { tex: 'puff', count: 6, speed: { min: 30, max: 80 }, angle: { min: 160, max: 380 }, life: 450, gravity: -40, tint: 0xfff3d6, scale: { start: 0.9, end: 1.6 } }, put); },
+  ring(s, x, y, color, put = o => o, r = 26) {
+    const c = put(s.add.circle(x, y, r).setStrokeStyle(5, color).setDepth(2));
+    s.tweens.add({ targets: c, scale: 2, alpha: 0, duration: 500, ease: 'Cubic.out', onComplete: () => c.destroy() });
+  },
+  punch(s, obj, amt = 1.25, base) { const b = base != null ? base : obj.scaleX; s.tweens.add({ targets: obj, scale: b * amt, duration: 110, yoyo: true, ease: 'Quad.out', onComplete: () => obj.setScale(b) }); },
+  /* Big word that slams onto the screen and fades. */
+  slam(s, str, color = '#ffd23f', put = o => o, y = H / 2) {
+    const t = put(txt(s, W / 2, y, str, 92, color, { fontStyle: '800', stroke: '#12355b', strokeThickness: 12 }).setDepth(80).setScale(3).setAlpha(0));
+    s.tweens.add({ targets: t, scale: 1, alpha: 1, duration: 260, ease: 'Back.out' });
+    s.tweens.add({ targets: t, alpha: 0, y: y - 40, delay: 900, duration: 350, onComplete: () => t.destroy() });
+    return t;
+  }
+};
+/* Fade the camera out, then switch scene. */
+function goScene(s, key, data, ms = 280) {
+  if (s._leaving) return; s._leaving = true;
+  s.cameras.cameras.forEach(c => c.fadeOut(ms, 11, 34, 64));
+  s.time.delayedCall(ms + 20, () => s.scene.start(key, data));
 }
 
 const ITEMS = {
@@ -428,20 +469,33 @@ const Net = {
   peerOf(s) { const id = this.match && this.match.members[s]; return id && this.mroom ? this.mroom.peers().find(p => p.peer === id && !p.sameTab) : null; },
   leaveMatch() { if (this.mroom) this.mroom.leave().catch(() => {}); this.mroom = null; this.match = null; G.online = false; },
   humanSeats() { return this.match ? this.match.members.map((_, s) => s).filter(s => !this.start.absent.includes(s)) : []; },
-  hostGone() { const h = this.hostSeat(); if (h === this.seat) return this.gone; const p = this.peerOf(h); return (p && p.presence.gone) || {}; },
+  /* Seats that were handed to a bot, merged from every player (so a new host keeps the old host's list). */
+  hostGone() {
+    const out = { ...this.gone };
+    for (const s of this.humanSeats()) { const p = s !== this.seat && this.peerOf(s), g = p && p.presence.gone;
+      if (g && typeof g === 'object') for (const k in g) if (Number.isInteger(+k) && Number.isFinite(g[k]) && (out[k] == null || g[k] < out[k])) out[k] = g[k]; }
+    return out;
+  },
+  /* A player counts as away while their tab is hidden: their game is frozen, so they can't host or act. */
+  /* stale: this tab was hidden during the current minigame, so its copy is out of date and it must not host until the next scene. */
+  setHidden(h) { if (h) this.stale = true; else if (!G.inMini) this.stale = false; if (this.mroom) this.mroom.presence({ hid: h ? 1 : 0, stale: this.stale ? 1 : 0 }).catch(() => {}); },
+  newScene(mini) { G.inMini = mini; if (this.stale && !document.hidden) { this.stale = false; if (this.mroom) this.mroom.presence({ stale: 0 }).catch(() => {}); } },
   isGone(s) { const g = this.hostGone(); return g[s] != null; },
   hostSeat() {
     const now = Date.now();
+    const gone = this.hostGone();
     for (const s of this.humanSeats()) {
-      if (s === this.seat) return s;
-      if (this.peerOf(s)) { delete this.absentSince[s]; return s; }
+      if (gone[s] != null && s !== this.seat) continue;
+      if (s === this.seat) { if (!document.hidden && !this.stale) return s; continue; }
+      const p = this.peerOf(s);
+      if (p) { delete this.absentSince[s]; if (!p.presence.hid && !p.presence.stale) return s; continue; }
       if (!this.absentSince[s]) this.absentSince[s] = now;
       if (now - this.absentSince[s] < 6000) return s;
     }
     return this.seat;
   },
   isHost() { return !G.online || this.hostSeat() === this.seat; },
-  pushAct(n, v) { this.acts.push([n, v]); if (this.acts.length > 30) this.acts.shift(); this.mroom.presence({ acts: this.acts }).catch(() => {}); },
+  pushAct(n, v) { this.acts.push([n, v]); if (this.acts.length > 200) this.acts.shift(); this.mroom.presence({ acts: this.acts }).catch(() => {}); },
   async waitAct(s, n) {
     for (;;) {
       if (!this.mroom) return new Promise(() => {});
@@ -451,9 +505,10 @@ const Net = {
       const g = this.hostGone();
       if (g[s] != null && n >= g[s]) return { ok: false };
       if (this.isHost()) {
-        const now = Date.now();
-        if (p) delete this.absentSince[s]; else if (!this.absentSince[s]) this.absentSince[s] = now;
-        if (!p && now - this.absentSince[s] > 8000) { this.gone = { ...this.gone, [s]: n }; this.mroom.presence({ gone: this.gone }).catch(() => {}); return { ok: false }; }
+        const now = Date.now(), here = p && !p.presence.hid;
+        if (here) delete this.absentSince[s]; else if (!this.absentSince[s]) this.absentSince[s] = now;
+        // Gone for 8s, or tab hidden for 20s: a bot takes the seat so nobody is stuck waiting.
+        if (!here && now - this.absentSince[s] > (p ? 20000 : 8000)) { this.gone = { ...g, [s]: n }; this.mroom.presence({ gone: this.gone }).catch(() => {}); return { ok: false }; }
       }
       await sleep(120);
     }
@@ -475,6 +530,8 @@ const Net = {
   }
 };
 
+document.addEventListener('visibilitychange', () => Net.setHidden(document.hidden));
+
 async function startOnline(scene) {
   const m = Net.match, st = Net.start, names = await Net.names();
   G.online = true; G.me = Net.seat; G.rng = mulberry(m.seed);
@@ -495,7 +552,7 @@ async function startOnline(scene) {
 /* ---------------- Title ---------------- */
 class Title extends Phaser.Scene {
   constructor() { super('Title'); }
-  create() {
+  create(data) {
     makeTextures(this);
     if (Net.mroom) Net.leaveMatch();
     setLocalSeats(); makeChars(this);
@@ -527,6 +584,10 @@ class Title extends Phaser.Scene {
     button(this, W / 2, 495, 'Find match', () => this.scene.start('Queue'), 230, 0x2a9d8f);
     button(this, W / 2 + 250, 495, 'Locker', () => this.scene.start('Locker'), 230, 0x9b5de5);
     this.input.keyboard.once('keydown-SPACE', go);
+    if (data && data.note) {
+      const n = txt(this, W / 2, 30, data.note, 20, '#12355b', { backgroundColor: '#ffd23f', padding: { x: 14, y: 6 } }).setDepth(50);
+      this.tweens.add({ targets: n, alpha: 0, delay: 5000, duration: 600, onComplete: () => n.destroy() });
+    }
     if (SITE) {
       const nt = txt(this, 160, 80, '', 20, '#12355b').setInteractive({ useHandCursor: true });
       const show = () => nt.setText(`Name: ${Profile.data.nick || 'pick one'} (edit)`); show();
@@ -654,11 +715,13 @@ class Board extends Phaser.Scene {
   U(o) { this.ui.add(o); return o; }
   Wd(o) { this.world.add(o); return o; }
   create() {
+    Net.newScene(false);
     this.world = this.add.layer(); this.ui = this.add.layer();
     const cam = this.cameras.main;
     cam.setBackgroundColor('#1d6fa5');
     this.uiCam = this.cameras.add(0, 0, W, H);
     cam.ignore(this.ui); this.uiCam.ignore(this.world);
+    this._leaving = false; this.time.delayedCall(0, () => this.cameras.cameras.forEach(c => c.fadeIn(350, 11, 34, 64)));
     this.drawWorld();
     this.chestObj = this.Wd(this.makeChest());
     this.placeChestObj(false);
@@ -781,20 +844,30 @@ class Board extends Phaser.Scene {
   setPiece(p) { const n = G.map[p.pos]; this.pieces[p.i].setPosition(n.x + OFF[p.i][0], n.y + OFF[p.i][1]); }
   float(p, str, color) {
     const pc = this.pieces[p.i];
-    const t = this.Wd(txt(this, pc.x, pc.y - 30, str, 26, color, { stroke: '#12355b', strokeThickness: 5 }).setDepth(20));
-    this.tweens.add({ targets: t, y: t.y - 40, alpha: 0, duration: 1200, onComplete: () => t.destroy() });
+    const t = this.Wd(txt(this, pc.x, pc.y - 30, str, 28, color, { stroke: '#12355b', strokeThickness: 6 }).setDepth(20).setScale(0.3));
+    this.tweens.add({ targets: t, scale: 1, duration: 220, ease: 'Back.out' });
+    this.tweens.add({ targets: t, y: t.y - 54, alpha: 0, delay: 500, duration: 900, ease: 'Quad.in', onComplete: () => t.destroy() });
   }
-  addCoins(p, n) { if (!n) return; p.coins += n; this.float(p, '+' + n, '#ffd23f'); this.refresh(); }
+  addCoins(p, n) { if (!n) return; p.coins += n; this.float(p, '+' + n, '#ffd23f'); this.coinFx(p, true); this.refresh(); this.bumpCard(p); }
+  coinFx(p, gain) {
+    const pc = this.pieces[p.i];
+    FX.burst(this, pc.x, pc.y - 10, gain ? { tex: 'coin', count: 8, speed: { min: 140, max: 260 }, angle: { min: 230, max: 310 }, life: 800, gravity: 700, tint: 0xffffff, scale: { start: 0.9, end: 0.5 } }
+      : { tex: 'coin', count: 6, speed: { min: 60, max: 160 }, angle: { min: 20, max: 160 }, life: 700, gravity: 600, tint: 0xff8fa3, scale: { start: 0.8, end: 0.3 } }, e => this.Wd(e));
+  }
+  bumpCard(p, color) { const c = this.cards[p.i]; if (!c) return; this.tweens.killTweensOf(c); c.setScale(1); FX.punch(this, c, 1.08, 1);
+    c.info.setColor(color || '#ffd23f'); this.time.delayedCall(450, () => c.info.setColor('#f6efe1')); }
   loseCoins(p, n, to) {
     if (p.items.includes('shield')) { p.items.splice(p.items.indexOf('shield'), 1); this.float(p, 'Blocked!', '#9be7ff'); this.refresh(); return 0; }
     const amt = Math.min(n, p.coins); if (!amt) return 0;
-    p.coins -= amt; this.float(p, '-' + amt, '#ff8fa3');
-    if (to) { to.coins += amt; this.time.delayedCall(250, () => this.float(to, '+' + amt, '#ffd23f')); }
+    p.coins -= amt; this.float(p, '-' + amt, '#ff8fa3'); this.coinFx(p, false); this.bumpCard(p, '#ff8fa3');
+    const pc = this.pieces[p.i]; this.tweens.add({ targets: pc, angle: { from: -12, to: 0 }, duration: 300, ease: 'Elastic.out' });
+    if (to) { to.coins += amt; this.time.delayedCall(250, () => { this.float(to, '+' + amt, '#ffd23f'); this.coinFx(to, true); this.bumpCard(to); }); }
     this.refresh(); return amt;
   }
   giveItem(p, key) {
     if (p.items.length >= MAX_ITEMS) { this.say(`${p.name}'s bag is full, so ${you(p) ? 'you get' : 'they get'} 3 coins instead.`); this.addCoins(p, 3); return; }
-    p.items.push(key); this.refresh(); this.float(p, ITEMS[key].name, '#c9b8ff');
+    p.items.push(key); this.refresh(); this.float(p, ITEMS[key].name, '#c9b8ff'); this.bumpCard(p, '#c9b8ff');
+    const pc = this.pieces[p.i]; FX.burst(this, pc.x, pc.y - 10, { count: 14, tint: [0x9b5de5, 0xc9b8ff, 0xffffff], gravity: 0, speed: { min: 60, max: 180 } }, e => this.Wd(e));
   }
   say(s) { this.msg.setText(s).setVisible(!!s); }
   /* A choice by a human seat: made here for the local player, read from the network for a remote one. */
@@ -809,34 +882,55 @@ class Board extends Phaser.Scene {
     const w = defs.length > 3 ? 150 : 200, gap = w + 14, x0 = W / 2 - (defs.length - 1) * gap / 2;
     return defs.map((d, k) => this.U(button(this, x0 + k * gap, y, d.label, d.cb, w, d.fill || 0xff6b4a)));
   }
-  pickFrom(defs, y) {
+  /* Online, a choice picks itself after 25s so one idle player can't hold up the match. */
+  autoPick(onTimeout) {
+    if (!G.online) return () => {};
+    const end = Date.now() + 25000;
+    const t = this.U(txt(this, W / 2, 400, '', 18, '#f6efe1', { backgroundColor: '#0b2240cc', padding: { x: 10, y: 3 } }).setDepth(6).setVisible(false));
+    const ev = this.time.addEvent({ delay: 250, loop: true, callback: () => { const left = Math.ceil((end - Date.now()) / 1000);
+      t.setText(`Auto-picking in ${left}s`).setVisible(left <= 10); if (left <= 0) onTimeout(); } });
+    return () => { ev.remove(); t.destroy(); };
+  }
+  pickFrom(defs, y, auto = defs[0].value) {
     return new Promise(res => {
-      let bs = [];
-      const done = v => { bs.forEach(b => b.destroy()); this.input.keyboard.off('keydown', keyh); res(v); };
+      let bs = [], off = () => {};
+      const done = v => { off(); bs.forEach(b => b.destroy()); this.input.keyboard.off('keydown', keyh); res(v); };
+      off = this.autoPick(() => done(auto));
       const keyh = e => { const d = defs.find(d => d.key && (d.key === e.code)); if (d) done(d.value); };
       bs = this.buttonsRow(defs.map(d => ({ label: d.label, fill: d.fill, cb: () => done(d.value) })), y);
       this.input.keyboard.on('keydown', keyh);
     });
   }
   async rollDie(kind, fixed) {
-    this.dieBox.setVisible(true);
+    this.dieBox.setVisible(true).setScale(0).setY(70);
+    this.tweens.add({ targets: this.dieBox, scale: 1, y: 120, duration: 280, ease: 'Back.out' });
     const fake = () => 1 + Math.floor(Math.random() * 6), r = () => 1 + Math.floor(R() * 6);
-    for (let k = 0; k < 10; k++) { this.dieTxt.setText(kind === 'double' ? `${fake()}+${fake()}` : String(fake())); this.dieBox.angle = Phaser.Math.Between(-14, 14); await wait(this, 55); }
+    for (let k = 0; k < 14; k++) { this.dieTxt.setText(kind === 'double' ? `${fake()}+${fake()}` : String(fake())); this.dieBox.angle = Phaser.Math.Between(-18, 18); await wait(this, 45 + k * 6); }
     let n;
     if (fixed) n = fixed;
     else if (kind === 'double') { const a = r(), b = r(); n = a + b; this.dieTxt.setText(`${a}+${b}`); await wait(this, 500); }
     else n = r();
     this.dieTxt.setText(String(n)); this.dieBox.angle = 0;
-    await tw(this, { targets: this.dieBox, scale: 1.25, duration: 120, yoyo: true });
+    FX.burst(this, this.dieBox.x, this.dieBox.y, { count: 16, gravity: 200 }, e => this.U(e));
+    this.cameras.main.shake(120, 0.004);
+    await tw(this, { targets: this.dieBox, scale: 1.45, duration: 140, yoyo: true, ease: 'Quad.out' });
+    await wait(this, 250);
     return n;
   }
   async hop(p, nextId) {
     p.pos = nextId;
-    const n = G.map[p.pos], pc = this.pieces[p.i];
+    const n = G.map[p.pos], pc = this.pieces[p.i], b = 1;
     const tx = n.x + OFF[p.i][0], ty = n.y + OFF[p.i][1];
-    this.tweens.add({ targets: pc, x: tx, duration: 200 });
-    await tw(this, { targets: pc, y: Math.min(pc.y, ty) - 26, duration: 100, ease: 'Quad.out' });
-    await tw(this, { targets: pc, y: ty, duration: 100, ease: 'Quad.in' });
+    pc.setScale(b * 1.12, b * 0.86);
+    this.tweens.add({ targets: pc, x: tx, duration: 280 });
+    this.tweens.add({ targets: pc, scaleX: b * 0.9, scaleY: b * 1.14, duration: 120 });
+    await tw(this, { targets: pc, y: Math.min(pc.y, ty) - 34, duration: 140, ease: 'Quad.out' });
+    await tw(this, { targets: pc, y: ty, duration: 140, ease: 'Quad.in' });
+    pc.setScale(b * 1.22, b * 0.8);
+    this.tweens.add({ targets: pc, scaleX: b, scaleY: b, duration: 180, ease: 'Back.out' });
+    FX.puff(this, tx, ty + 18, e => this.Wd(e));
+    FX.ring(this, n.x, n.y, SPACE_COL[n.type], o => this.Wd(o));
+    await wait(this, 70);
   }
   async choosePath(p, node) {
     const opts = node.next.filter(id => G.map[id].type !== 'toll' || p.coins >= TOLL);
@@ -863,7 +957,8 @@ class Board extends Phaser.Scene {
       const keyh = e => { const d = dirs[e.code]; if (!d) return;
         const best = opts.map(id => { const o = G.map[id], l = Math.hypot(o.x - node.x, o.y - node.y); return [id, ((o.x - node.x) * d[0] + (o.y - node.y) * d[1]) / l]; }).sort((a, b) => b[1] - a[1])[0];
         done(best[0]); };
-      const done = id => { marks.forEach(m => m.destroy()); this.input.keyboard.off('keydown', keyh); this.say(''); res(id); };
+      const off = this.autoPick(() => done(opts.slice().sort((a, b) => G.dist[a] - G.dist[b])[0]));
+      const done = id => { off(); marks.forEach(m => m.destroy()); this.input.keyboard.off('keydown', keyh); this.say(''); res(id); };
       this.input.keyboard.on('keydown', keyh);
     });
   }
@@ -874,10 +969,13 @@ class Board extends Phaser.Scene {
       buy = await this.decide(p, () => this.pickFrom([{ label: 'Open it', value: true, key: 'Space' }, { label: 'Skip', value: false, fill: 0x6c757d }]), true, v => typeof v === 'boolean'); }
     if (!buy) return;
     p.coins -= STAR_COST; p.stars++; this.refresh();
-    this.float(p, '+1 ★', '#ffd23f');
+    this.float(p, '+1 ★', '#ffd23f'); this.bumpCard(p);
     this.say(`${p.name} ${you(p) ? 'grab' : 'grabs'} a star!`);
-    this.cameras.main.flash(250, 255, 230, 120);
-    await wait(this, 900);
+    this.cameras.main.flash(300, 255, 230, 120); this.cameras.main.shake(250, 0.006);
+    this.tweens.add({ targets: this.chestObj, angle: { from: -10, to: 10 }, duration: 70, yoyo: true, repeat: 5, onComplete: () => this.chestObj.setAngle(0) });
+    FX.confetti(this, this.chestObj.x, this.chestObj.y - 20, e => this.Wd(e), 60);
+    FX.slam(this, 'STAR!', '#ffd23f', o => this.U(o), 250);
+    await wait(this, 1500);
     placeChest(G.chest);
     this.say('The chest moves somewhere new...');
     this.cameras.main.stopFollow(); this.cameras.main.pan(G.map[G.chest].x, G.map[G.chest].y, 600);
@@ -895,9 +993,9 @@ class Board extends Phaser.Scene {
     if (!you(p)) this.say(`${p.name} is shopping...`);
     else this.say('Shop! Pick one item:\n' + stock.map((k, i) => `${i + 1}. ${ITEMS[k].name} (${ITEMS[k].price} coins): ${ITEMS[k].desc}`).join('\n'));
     const defs = stock.map((k, i) => ({ label: `${ITEMS[k].short} (${ITEMS[k].price})`, value: k, key: 'Digit' + (i + 1), fill: p.coins >= ITEMS[k].price ? 0x9b5de5 : 0x555566 }));
-    defs.push({ label: 'Leave', value: null, fill: 0x6c757d, key: 'Escape' });
+    defs.push({ label: 'Leave', value: null, fill: 0x6c757d, key: 'KeyL' });
     for (;;) {
-      const k = await this.decide(p, () => this.pickFrom(defs), null, v => v === null || stock.includes(v));
+      const k = await this.decide(p, () => this.pickFrom(defs, undefined, null), null, v => v === null || stock.includes(v));
       if (!k) return;
       if (p.coins < ITEMS[k].price) { if (you(p)) this.say(`You need ${ITEMS[k].price} coins for ${ITEMS[k].name}.`); continue; }
       p.coins -= ITEMS[k].price; this.giveItem(p, k); this.say(`${p.name} ${you(p) ? 'bought' : 'buys'} ${ITEMS[k].name}!`); await wait(this, 700); return;
@@ -907,7 +1005,8 @@ class Board extends Phaser.Scene {
     const node = G.map[p.pos];
     if (G.traps[p.pos] != null && G.traps[p.pos] !== p.i) {
       const owner = G.players[G.traps[p.pos]]; delete G.traps[p.pos]; this.drawTraps();
-      this.say(`Snap! ${p.name} ${you(p) ? 'step' : 'steps'} in ${owner.name}'s trap.`); this.cameras.main.shake(200, 0.006);
+      this.say(`Snap! ${p.name} ${you(p) ? 'step' : 'steps'} in ${owner.name}'s trap.`); this.cameras.main.shake(300, 0.01);
+      FX.burst(this, this.pieces[p.i].x, this.pieces[p.i].y, { count: 20, tint: [0x444455, 0x888899, 0xff6b4a] }, e => this.Wd(e));
       this.loseCoins(p, 10, owner); await wait(this, 1100);
     }
     if (node.type === 'blue') this.addCoins(p, 3);
@@ -964,7 +1063,7 @@ class Board extends Phaser.Scene {
       this.say(`${p.name} ${you(p) ? 'steal' : 'steals'} ${ITEMS[got].name} from ${t.name}!`); await wait(this, 1000);
     }
     if (k === 'storm') {
-      this.say(`A storm cloud rolls in! Every rival pays ${p.name} 2 coins.`); this.cameras.main.flash(200, 120, 140, 200);
+      this.say(`A storm cloud rolls in! Every rival pays ${p.name} 2 coins.`); this.cameras.main.flash(300, 120, 140, 200); this.cameras.main.shake(400, 0.005);
       for (const r of rivals) { this.loseCoins(r, 2, p); await wait(this, 250); }
       await wait(this, 800);
     }
@@ -982,12 +1081,24 @@ class Board extends Phaser.Scene {
     if (has('trap') && G.traps[p.pos] == null && R() < 0.4) return 'trap';
     return null;
   }
+  async banner(p) {
+    const c = this.U(this.add.container(-300, 250).setDepth(40));
+    const g = this.add.graphics(); g.fillStyle(0x0b2240, 0.92).fillRoundedRect(-220, -42, 440, 84, 24); g.lineStyle(5, p.color).strokeRoundedRect(-220, -42, 440, 84, 24);
+    const img = this.add.image(-165, -4, 'pip' + p.i).setScale(1.1);
+    c.add([g, img, txt(this, 30, 0, you(p) ? 'Your turn!' : `${p.name}'s turn`, 40, hex(p.color), { fontStyle: '800', stroke: '#0b2240', strokeThickness: 6 })]);
+    this.tweens.add({ targets: img, angle: { from: -15, to: 15 }, duration: 220, yoyo: true, repeat: 2 });
+    await tw(this, { targets: c, x: W / 2, duration: 380, ease: 'Back.out' });
+    await wait(this, 520);
+    await tw(this, { targets: c, x: W + 300, duration: 300, ease: 'Back.in' }); c.destroy();
+  }
   async turn(p) {
     const pc = this.pieces[p.i];
     this.focus(p); pc.setDepth(10); this.tweens.add({ targets: pc, scale: 1, duration: 150 });
+    this.say(''); await this.banner(p);
+    FX.ring(this, pc.x, pc.y + 14, p.color, o => this.Wd(o), 30);
     let mod = {};
     if (p.bot) {
-      this.say(`${p.name}'s turn`); await wait(this, 650);
+      this.say(`${p.name} is thinking...`); await wait(this, 450);
       const k = this.botPlan(p); if (k) mod = await this.useItem(p, k);
     } else {
       this.say(you(p) ? `Your turn! ${G.dist[p.pos]} spaces to the star chest.` : `${p.name}'s turn`);
@@ -1005,49 +1116,75 @@ class Board extends Phaser.Scene {
       const next = node.next.length > 1 ? await this.choosePath(p, node) : node.next[0];
       await this.hop(p, next); n--;
       if (G.map[p.pos].type === 'toll') { p.coins -= TOLL; this.float(p, '-' + TOLL, '#ff8fa3'); this.refresh(); this.say(`${p.name} ${you(p) ? 'pay' : 'pays'} the bridge toll.`); }
-      this.dieTxt.setText(String(n));
+      this.dieTxt.setText(String(n)); FX.punch(this, this.dieBox, 1.15, 1);
       if (p.pos === G.chest) await this.offerStar(p);
       if (G.map[p.pos].type === 'shop') await this.shop(p);
     }
-    this.dieBox.setVisible(false);
+    await tw(this, { targets: this.dieBox, scale: 0, duration: 160, ease: 'Back.in' }); this.dieBox.setVisible(false).setScale(1);
     await this.land(p);
     await wait(this, 350);
     this.tweens.add({ targets: pc, scale: 0.85, duration: 150 }); pc.setDepth(3);
   }
+  async roulette(pick) {
+    const names = { CoinStorm: 'Coin Storm', BumperRink: 'Bumper Rink', TickTock: 'Tick Tock Bomb', LanternHunt: 'Lantern Hunt', PaintGrab: 'Paint Grab', CannonKeeper: 'Cannon Keeper', GemDig: 'Gem Dig' };
+    const keys = Object.keys(names);
+    const c = this.U(this.add.container(W / 2, 250).setDepth(45).setScale(0));
+    const g = this.add.graphics(); g.fillStyle(0x0b2240, 0.95).fillRoundedRect(-260, -110, 520, 220, 30); g.lineStyle(6, 0xffd23f).strokeRoundedRect(-260, -110, 520, 220, 30);
+    const head = txt(this, 0, -62, 'MINIGAME TIME!', 34, '#ffd23f', { fontStyle: '800' });
+    const name = txt(this, 0, 20, '', 48, '#f6efe1', { fontStyle: '800' });
+    const lights = [];
+    for (let k = 0; k < 14; k++) { const a = k / 14 * Math.PI * 2; lights.push(this.add.circle(Math.cos(a) * 250, Math.sin(a) * 100, 6, PARTY[k % PARTY.length])); }
+    c.add([g, ...lights, head, name]);
+    await tw(this, { targets: c, scale: 1, duration: 320, ease: 'Back.out' });
+    let i = Math.floor(Math.random() * keys.length);
+    const steps = 18 + ((keys.indexOf(pick) - i + keys.length * 4) % keys.length);
+    for (let k = 0; k <= steps; k++) {
+      i = (i + (k ? 1 : 0)) % keys.length; name.setText(names[keys[i]]).setColor(hex(PARTY[k % PARTY.length]));
+      lights.forEach((l, j) => l.setAlpha((j + k) % 2 ? 1 : 0.25));
+      FX.punch(this, name, 1.08, 1);
+      await wait(this, 50 + Math.pow(k / steps, 3) * 260);
+    }
+    name.setText(names[pick]).setColor('#ffd23f');
+    this.cameras.main.flash(200, 255, 255, 255); FX.confetti(this, W / 2, 230, e => this.U(e), 40);
+    await tw(this, { targets: name, scale: 1.4, duration: 180, yoyo: true, ease: 'Quad.out' });
+    await wait(this, 1100);
+  }
   async flow() {
     if (this.results) {
-      this.say('Minigame prizes!');
-      for (let k = 0; k < this.results.length; k++) { this.addCoins(G.players[this.results[k]], this.payouts[k]); await wait(this, 350); }
+      this.say('Minigame prizes!'); await wait(this, 500);
+      for (let k = 0; k < this.results.length; k++) { this.addCoins(G.players[this.results[k]], this.payouts[k]); await wait(this, 450); }
       await wait(this, 800);
       G.round++;
       this.results = null;
-      if (G.round > G.maxRounds) { this.scene.start('End'); return; }
+      if (G.round > G.maxRounds) { this.say('That was the last round!'); await wait(this, 1200); goScene(this, 'End'); return; }
       this.refresh();
     }
-    if (G.round === G.maxRounds) { this.say('Last round!'); await wait(this, 1200); }
+    if (G.round === G.maxRounds) { this.say(''); FX.slam(this, 'LAST ROUND!', '#ff6b4a', o => this.U(o), 250); this.cameras.main.shake(300, 0.006); await wait(this, 1600); }
+    else { this.say(''); FX.slam(this, `ROUND ${G.round}`, '#f4d58d', o => this.U(o), 250); await wait(this, 1300); }
     for (const p of G.players) await this.turn(p);
     const pool = ['CoinStorm', 'BumperRink', 'TickTock', 'LanternHunt', 'PaintGrab', 'CannonKeeper', 'GemDig'].filter(k => k !== G.lastGame);
     const pick = pool[Math.floor(R() * pool.length)];
     G.lastGame = pick; G.mg++; G.mgSeed = Math.floor(R() * 2 ** 31);
-    this.say('Minigame time!');
-    await wait(this, 1000);
-    this.scene.start(pick);
+    this.say('');
+    await this.roulette(pick);
+    goScene(this, pick, undefined, 400);
   }
 }
 /* ---------------- Minigame base ---------------- */
 class Mini extends Phaser.Scene {
   init() {
-    this.doneInfo = null; this.actCount = 0; this.wantAct = false; this.snapT = 0;
+    this.doneInfo = null; this.actCount = 0; this.wantAct = false; this.snapT = 0; Net.newScene(true);
     if (G.online) { const orig = Math.random; Math.random = mulberry(G.mgSeed); this.events.once('create', () => { Math.random = orig; }); }
   }
   setup(title, how, bg) {
-    this.cameras.main.setBackgroundColor(bg);
+    this.cameras.main.setBackgroundColor(bg); this.cameras.main.fadeIn(350, 11, 34, 64); this._leaving = false;
     this.running = false; this.over = false; this.elapsed = 0;
     this.keys = this.input.keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE');
     this.input.on('pointerdown', () => { this.tapAt = this.time.now; });
     this.input.on('pointerup', () => { if (this.time.now - (this.tapAt || 0) < 200) this.wantAct = true; });
     this.timerTxt = txt(this, W / 2, 30, '', 30, '#ffffff', { fontStyle: '800', stroke: '#000000', strokeThickness: 4 }).setDepth(50);
-    const card = this.add.container(W / 2, H / 2).setDepth(60);
+    const card = this.add.container(W / 2, H / 2).setDepth(60).setScale(0.5).setAlpha(0);
+    this.tweens.add({ targets: card, scale: 1, alpha: 1, duration: 350, ease: 'Back.out' });
     const g = this.add.graphics(); g.fillStyle(0x0b2240, 0.92).fillRoundedRect(-300, -120, 600, 240, 28);
     card.add([g, txt(this, 0, -66, title, 48, '#f4d58d', { fontStyle: '800' }),
       txt(this, 0, 10, how, 22, '#f6efe1', { align: 'center', wordWrap: { width: 540 } })]);
@@ -1056,7 +1193,10 @@ class Mini extends Phaser.Scene {
       card.destroy();
       for (const s of ['3', '2', '1', 'GO!']) {
         const t = txt(this, W / 2, H / 2, s, 110, '#ffd23f', { fontStyle: '800', stroke: '#12355b', strokeThickness: 10 }).setDepth(60);
-        await tw(this, { targets: t, scale: 1.4, alpha: 0, duration: 520 }); t.destroy();
+        t.setScale(2.2).setAlpha(0);
+        await tw(this, { targets: t, scale: 1, alpha: 1, duration: 200, ease: 'Back.out' });
+        if (s === 'GO!') { this.cameras.main.shake(180, 0.008); FX.burst(this, W / 2, H / 2, { count: 26, gravity: 300 }); }
+        await tw(this, { targets: t, scale: 1.5, alpha: 0, duration: 380, delay: 220 }); t.destroy();
       }
       this.running = true;
     };
@@ -1121,19 +1261,25 @@ class Mini extends Phaser.Scene {
   async finish(order, payouts = PAYOUT, note = '') {
     if (this.over) return; this.over = true; this.running = false;
     this.doneInfo = { order, payouts, note };
-    await wait(this, 700);
-    const g = this.add.graphics().setDepth(70); g.fillStyle(0x0b2240, 0.94).fillRoundedRect(W / 2 - 260, 120, 520, 360, 28);
-    txt(this, W / 2, 168, note || 'Results', note ? 34 : 44, '#f4d58d', { fontStyle: '800' }).setDepth(70);
+    FX.slam(this, 'FINISH!', '#ffd23f'); this.cameras.main.shake(200, 0.006);
+    await wait(this, 1300);
+    const g = this.add.graphics().setDepth(70); g.fillStyle(0x0b2240, 0.94).fillRoundedRect(-260, -180, 520, 360, 28);
+    const panel = this.add.container(W / 2, H / 2).setDepth(70).setScale(0.4).setAlpha(0);
+    panel.add([g, txt(this, 0, -132, note || 'Results', note ? 34 : 44, '#f4d58d', { fontStyle: '800' })]);
+    await tw(this, { targets: panel, scale: 1, alpha: 1, duration: 300, ease: 'Back.out' });
     const place = ['1st', '2nd', '3rd', '4th'];
-    order.forEach((idx, k) => {
-      const p = G.players[idx], y = 236 + k * 60;
-      txt(this, W / 2 - 170, y, place[k], 28, '#f6efe1').setDepth(70);
-      this.add.image(W / 2 - 90, y - 6, 'pip' + idx).setScale(0.8).setDepth(70);
-      txt(this, W / 2 + 10, y, p.name, 28, hex(p.color)).setDepth(70);
-      txt(this, W / 2 + 160, y, '+' + payouts[k] + ' ●', 26, '#ffd23f').setDepth(70);
-    });
-    await wait(this, 3000);
-    this.scene.start('Board', { results: order, payouts });
+    for (let k = order.length - 1; k >= 0; k--) {
+      const idx = order[k], p = G.players[idx], y = -64 + k * 60;
+      const row = this.add.container(0, y).setScale(0);
+      row.add([txt(this, -170, 0, place[k], 28, k === 0 ? '#ffd23f' : '#f6efe1'), this.add.image(-90, -6, 'pip' + idx).setScale(0.8),
+        txt(this, 10, 0, p.name, 28, hex(p.color)), txt(this, 160, 0, '+' + payouts[k] + ' ●', 26, '#ffd23f')]);
+      panel.add(row);
+      await tw(this, { targets: row, scale: 1, duration: 260, ease: 'Back.out' });
+      if (k === 0) { FX.confetti(this, W / 2, H / 2 - 120); this.cameras.main.flash(150, 255, 240, 180); }
+      await wait(this, 180);
+    }
+    await wait(this, 2600);
+    goScene(this, 'Board', { results: order, payouts }, 350);
   }
 }
 
@@ -1715,7 +1861,10 @@ class End extends Phaser.Scene {
       txt(this, 470, y, p.name, 26, hex(p.color), { stroke: '#12355b', strokeThickness: 4 });
       txt(this, 620, y, `★ ${p.stars}   ● ${p.coins}`, 24, '#12355b');
     });
-    button(this, W / 2, 520, 'Back to menu', () => this.scene.start('Title'), 240);
+    button(this, W / 2, 520, 'Back to menu', () => goScene(this, 'Title'), 240);
+    this.cameras.main.fadeIn(400, 11, 34, 64); this._leaving = false;
+    FX.confetti(this, W / 2, 140, undefined, 80);
+    this.time.addEvent({ delay: 900, loop: true, callback: () => FX.confetti(this, Phaser.Math.Between(200, W - 200), 60, undefined, 24) });
   }
 }
 
@@ -1746,14 +1895,15 @@ class Overlay extends Phaser.Scene {
     this.note.setText(G.online ? 'The match keeps going while this is open. If you quit, a bot takes over your seat.' : 'Quitting ends this game. You only earn tickets for finished games.');
     if (!G.online && k) { if (open) this.scene.pause(k); else this.scene.resume(k); }
   }
-  quit() {
-    if (!this.confirm) { this.confirm = true; this.quitBtn.list[1].setText('Tap again to quit'); return; }
+  quit(force, note) {
+    if (!force && !this.confirm) { this.confirm = true; this.quitBtn.list[1].setText('Tap again to quit'); return; }
     for (const k of GAME_SCENES) if (this.scene.isActive(k) || this.scene.isPaused(k)) this.scene.stop(k);
     if (Net.mroom) Net.leaveMatch();
     G.online = false; this.panel.setVisible(false);
-    this.scene.launch('Title');
+    this.scene.launch('Title', note ? { note } : undefined);
   }
   update() {
+    if (G.online && Net.match && Net.start && Net.hostGone()[G.me] != null) return this.quit(true, 'You were away too long, so a bot finished the match for you.');
     const k = this.game_();
     this.btn.setVisible(!!k);
     if (!k && this.panel.visible) this.panel.setVisible(false);
