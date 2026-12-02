@@ -37,7 +37,7 @@ footer b{color:var(--sand)}
 <body>
 <header><h1>Pip Party</h1><p>Play against bots, or find an online match with anyone.</p></header>
 <div id="wrap"><div id="game"></div><div id="nickbox" hidden><form><label for="nickin">Pick a nickname</label><input id="nickin" maxlength="12" autocomplete="nickname" placeholder="Up to 12 letters"><button type="submit">Play</button></form></div></div>
-<footer><b>Controls:</b> arrow keys or WASD to move, Space to roll, dash and fire. On a phone or touchscreen, tap the buttons and hold your finger where you want your Pip to go.</footer>
+<footer><b>Controls:</b> arrow keys or WASD to move, Space to roll, dash and fire, Esc for the menu. On a phone or touchscreen, tap the buttons and hold your finger where you want your Pip to go.</footer>
 <script>window.PIP_SUPABASE = {"url": "https://bsbjzxjsxxebzzomgejg.supabase.co", "key": "sb_publishable_m7_fVSUk1IQAvzlo91ys_g_byWetlYJ"};</script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/phaser/3.80.1/phaser.min.js"></script>
@@ -377,8 +377,9 @@ const Net = {
     })();
   },
   self() { const p = this.room && this.room.peers().find(p => p.isMe && p.sameTab); return p ? p.peer : null; },
-  enqueue() { this.made = null; this.qt = Date.now(); this.room.presence({ q: { t: this.qt, cos: Profile.cos(), nick: Profile.data.nick || '' }, mk: null }).catch(() => {}); },
-  dequeue() { if (this.room) this.room.presence({ q: null, mk: null }).catch(() => {}); },
+  enqueue() { this.made = null; this.qt = Date.now(); this.q = { t: this.qt, cos: Profile.cos(), nick: Profile.data.nick || '' }; this.room.presence({ q: this.q, mk: null }).catch(() => {}); },
+  startNow() { if (!this.q) return; this.q = { ...this.q, go: 1 }; this.room.presence({ q: this.q }).catch(() => {}); },
+  dequeue() { this.q = null; if (this.room) this.room.presence({ q: null, mk: null }).catch(() => {}); },
   queued() {
     return this.room.peers().filter(p => p.kind === 'viewer' && p.presence && p.presence.q && Number.isFinite(p.presence.q.t))
       .sort((a, b) => a.presence.q.t - b.presence.q.t || (a.peer < b.peer ? -1 : 1));
@@ -386,7 +387,7 @@ const Net = {
   matchmake() {
     const qs = this.queued(), me = this.self();
     if (!qs.length || qs[0].peer !== me || this.made) return;
-    if (qs.length >= 4 || (qs.length >= 2 && Date.now() - this.qt > 10000)) {
+    if (qs.length >= 4 || (qs.length >= 2 && (Date.now() - this.qt > 10000 || qs.some(p => p.presence.q.go)))) {
       this.made = { id: Math.random().toString(36).slice(2, 9), members: qs.slice(0, 4).map(p => p.peer), seed: Math.floor(Math.random() * 2 ** 31), rounds: 6 };
       this.room.presence({ mk: this.made }).catch(() => {});
     }
@@ -443,6 +444,7 @@ const Net = {
   pushAct(n, v) { this.acts.push([n, v]); if (this.acts.length > 30) this.acts.shift(); this.mroom.presence({ acts: this.acts }).catch(() => {}); },
   async waitAct(s, n) {
     for (;;) {
+      if (!this.mroom) return new Promise(() => {});
       const p = this.peerOf(s);
       const a = p && Array.isArray(p.presence.acts) && p.presence.acts.find(x => Array.isArray(x) && x[0] === n);
       if (a) return { ok: true, v: a[1] };
@@ -546,6 +548,7 @@ class Locker extends Phaser.Scene {
     this.tix = txt(this, 190, 440, '', 26, '#ffd23f');
     txt(this, 190, 478, 'Earn tickets by finishing parties.', 16, '#f6efe1', { wordWrap: { width: 260 }, align: 'center' });
     button(this, 190, 530, 'Done', () => this.scene.start('Title'), 200, 0x2a9d8f);
+    this.input.keyboard.on('keydown-ESC', () => this.scene.start('Title'));
     this.tab = 'hat';
     this.tabs = [['hat', 'Hats'], ['color', 'Colors'], ['shape', 'Shapes']].map(([k, l], i) => button(this, 470 + i * 170, 80, l, () => { this.tab = k; this.draw(); }, 150, 0x6c757d));
     this.note = txt(this, 640, 545, '', 18, '#3d405b');
@@ -598,15 +601,23 @@ class Queue extends Phaser.Scene {
     this.status = txt(this, W / 2, 180, 'Connecting...', 22, '#3d405b', { align: 'center', wordWrap: { width: 600 } });
     this.list = this.add.container(0, 0);
     this.cancel = button(this, W / 2 - 130, 480, 'Cancel', () => this.leave(), 220, 0x6c757d);
-    this.bots = button(this, W / 2 + 130, 480, 'Play vs bots', () => { this.leave(true); }, 220).setVisible(false);
-    this.t0 = Date.now(); this.joining = false;
+    this.bots = button(this, W / 2 + 130, 480, 'Play vs bots', () => this.startNow(), 220).setVisible(false);
+    this.hint = txt(this, W / 2, 422, '', 18, '#3d405b');
+    this.input.keyboard.on('keydown-ESC', () => { if (!this.joining) this.leave(); });
+    this.t0 = Date.now(); this.joining = false; this.online = false;
     this.events.once('shutdown', () => { if (!this.joining) Net.dequeue(); });
     (SITE && !Profile.data.nick ? askNick() : Promise.resolve()).then(() => Net.ready()).then(ok => {
       if (!this.scene.isActive()) return;
       if (!ok) { this.status.setText(SITE ? 'Could not reach the game server. Check your connection and try again.' : 'Online play is not available in this view. Make sure you are signed in to Claude and the game has been shared with you, then try again.'); this.bots.setVisible(true); return; }
+      this.online = true; this.bots.setVisible(true);
       Net.enqueue(); this.status.setText('Waiting for other players to join the queue. Matches start with 2 to 4 people, and bots fill any empty seats.');
       this.time.addEvent({ delay: 300, loop: true, callback: () => this.tick() });
     });
+  }
+  startNow() {
+    if (this.joining) return;
+    if (!this.online || Net.queued().length < 2) return this.leave(true);
+    Net.startNow(); this.pressed = true; this.status.setText('Starting the match with everyone here...');
   }
   leave(bots) { Net.dequeue(); this.joining = false; if (bots) { setLocalSeats(); makeChars(this); newGame(6); this.scene.start('Board'); } else this.scene.start('Title'); }
   tick() {
@@ -619,17 +630,19 @@ class Queue extends Phaser.Scene {
       this.list.add([this.add.image(x, 300, key).setScale(1.2), txt(this, x, 360, p.isMe && p.sameTab ? 'You' : (cleanNick(p.presence.q.nick) || 'Player'), 18, '#12355b')]);
     });
     const secs = Math.floor((Date.now() - this.t0) / 1000);
-    this.status.setText(qs.length < 2 ? `Waiting for other players... ${secs}s\nShare this game with friends so they can join the queue too.` : `${qs.length} players in the queue. Starting soon...`);
-    if (secs > 30) this.bots.setVisible(true);
+    const n = Math.min(qs.length, 4);
+    if (!this.pressed) this.status.setText(qs.length < 2 ? `Waiting for other players... ${secs}s\nShare the link with friends so they can join the queue too.` : `${qs.length} players in the queue. The match starts on its own in a few seconds.`);
+    this.bots.list[1].setText(n < 2 ? 'Play vs bots' : `Start now (${n})`);
+    this.hint.setText(n < 2 ? 'Start a game with bots now, or wait for someone to join.' : n < 4 ? `Start now plays with the ${n} of you, and bots take the other ${4 - n} seats.` : '');
     Net.matchmake();
     const m = Net.myMatch();
     if (m) this.join(m);
   }
   async join(m) {
-    this.joining = true; this.list.removeAll(true); this.cancel.setVisible(false); this.bots.setVisible(false);
+    this.joining = true; this.list.removeAll(true); this.cancel.setVisible(false); this.bots.setVisible(false); this.hint.setText('');
     this.status.setText('Match found! Connecting to the other players...');
     const st = await Net.joinMatch(m);
-    if (!st) { this.status.setText('That match fell through. Back to the queue...'); Net.leaveMatch(); await sleep(1200); this.joining = false; this.cancel.setVisible(true); Net.enqueue(); return; }
+    if (!st) { this.status.setText('That match fell through. Back to the queue...'); Net.leaveMatch(); await sleep(1200); if (!this.scene.isActive()) return; this.joining = false; this.pressed = false; this.cancel.setVisible(true); this.bots.setVisible(true); Net.enqueue(); return; }
     await startOnline(this);
   }
 }
@@ -1706,10 +1719,52 @@ class End extends Phaser.Scene {
   }
 }
 
+/* ---------------- Overlay: in-game menu (Esc or the Menu button) ---------------- */
+const GAME_SCENES = ['Board', 'CoinStorm', 'BumperRink', 'TickTock', 'LanternHunt', 'PaintGrab', 'CannonKeeper', 'GemDig'];
+class Overlay extends Phaser.Scene {
+  constructor() { super({ key: 'Overlay', active: true }); }
+  create() {
+    this.btn = this.add.container(W - 62, 30);
+    const bg = this.add.graphics(); bg.fillStyle(0x0b2240, 0.75).fillRoundedRect(-50, -18, 100, 36, 12);
+    this.btn.add([bg, txt(this, 0, 0, '❚❚ Menu', 18, '#f6efe1')]).setSize(100, 36).setInteractive({ useHandCursor: true }).setDepth(10);
+    this.btn.on('pointerdown', (p, x, y, e) => { e && e.stopPropagation(); this.toggle(); });
+    this.panel = this.add.container(0, 0).setDepth(20).setVisible(false);
+    const dim = this.add.rectangle(W / 2, H / 2, W, H, 0x000000, 0.55).setInteractive();
+    const g = this.add.graphics(); g.fillStyle(0xf4d58d).fillRoundedRect(W / 2 - 240, H / 2 - 170, 480, 340, 30);
+    this.title = txt(this, W / 2, H / 2 - 115, 'Paused', 46, '#12355b', { fontStyle: '800' });
+    this.note = txt(this, W / 2, H / 2 - 62, '', 18, '#3d405b', { align: 'center', wordWrap: { width: 420 } });
+    this.confirm = false;
+    this.quitBtn = button(this, W / 2, H / 2 + 100, 'Quit to menu', () => this.quit(), 260, 0xe63946);
+    this.panel.add([dim, g, this.title, this.note, button(this, W / 2, H / 2 + 25, 'Resume', () => this.toggle(false), 260, 0x2a9d8f), this.quitBtn]);
+    this.input.keyboard.on('keydown-ESC', () => { if (this.game_()) this.toggle(); });
+  }
+  game_() { return GAME_SCENES.find(k => this.scene.isActive(k) || this.scene.isPaused(k)); }
+  toggle(open = !this.panel.visible) {
+    const k = this.game_(); if (!k) open = false;
+    this.panel.setVisible(open); this.confirm = false; this.quitBtn.list[1].setText('Quit to menu');
+    this.title.setText(G.online ? 'Menu' : 'Paused');
+    this.note.setText(G.online ? 'The match keeps going while this is open. If you quit, a bot takes over your seat.' : 'Quitting ends this game. You only earn tickets for finished games.');
+    if (!G.online && k) { if (open) this.scene.pause(k); else this.scene.resume(k); }
+  }
+  quit() {
+    if (!this.confirm) { this.confirm = true; this.quitBtn.list[1].setText('Tap again to quit'); return; }
+    for (const k of GAME_SCENES) if (this.scene.isActive(k) || this.scene.isPaused(k)) this.scene.stop(k);
+    if (Net.mroom) Net.leaveMatch();
+    G.online = false; this.panel.setVisible(false);
+    this.scene.launch('Title');
+  }
+  update() {
+    const k = this.game_();
+    this.btn.setVisible(!!k);
+    if (!k && this.panel.visible) this.panel.setVisible(false);
+    this.scene.bringToTop();
+  }
+}
+
 const start = () => window.pipGame = new Phaser.Game({
   type: Phaser.AUTO, parent: 'game', input: { keyboard: { capture: [32, 37, 38, 39, 40] } }, width: W, height: H, backgroundColor: '#12355b',
   scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_HORIZONTALLY },
-  scene: [Title, Locker, Queue, Board, CoinStorm, BumperRink, TickTock, LanternHunt, PaintGrab, CannonKeeper, GemDig, End]
+  scene: [Title, Locker, Queue, Board, CoinStorm, BumperRink, TickTock, LanternHunt, PaintGrab, CannonKeeper, GemDig, End, Overlay]
 });
 const fontReady = document.fonts ? Promise.race([document.fonts.load('700 24px "Baloo 2"'), new Promise(r => setTimeout(r, 1500))]) : Promise.resolve();
 fontReady.then(start, start);
