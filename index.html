@@ -283,7 +283,7 @@ const FX = {
 };
 /* Fade the camera out, then switch scene. */
 function goScene(s, key, data, ms = 280) {
-  if (s._leaving) return; s._leaving = true;
+  if (s._leaving) return; s._leaving = true; s.events.once('shutdown', () => { s._leaving = false; });
   s.cameras.cameras.forEach(c => c.fadeOut(ms, 11, 34, 64));
   s.time.delayedCall(ms + 20, () => s.scene.start(key, data));
 }
@@ -1037,7 +1037,8 @@ class Title extends Phaser.Scene {
       blurb.setText(this.mapSel === 'random' ? 'A surprise map every game' : `${MAPS[this.mapSel].name}: ${MAPS[this.mapSel].blurb}`); };
     mp.forEach((t, i) => t.on('pointerdown', () => { this.mapSel = G.pickMap = mopts[i]; showMap(); }));
     showMap();
-    const go = () => { setLocalSeats(); makeChars(this); newGame(this.rounds, this.mapSel === 'random' ? MAP_KEYS[Math.floor(Math.random() * MAP_KEYS.length)] : this.mapSel); goScene(this, 'Board'); };
+    // Character art was already made when this menu opened; remaking it here would pull textures out from under the menu while it fades.
+    const go = () => { setLocalSeats(); newGame(this.rounds, this.mapSel === 'random' ? MAP_KEYS[Math.floor(Math.random() * MAP_KEYS.length)] : this.mapSel); goScene(this, 'Board'); };
     button(this, W / 2 - 250, 495, 'Play vs bots', go, 230);
     button(this, W / 2, 495, 'Find match', () => this.scene.start('Queue'), 230, 0x2a9d8f);
     button(this, W / 2 + 250, 495, 'Locker', () => this.scene.start('Locker'), 230, 0x9b5de5);
@@ -1180,7 +1181,7 @@ class Board extends Phaser.Scene {
     if (flat == null) flat = t === 'Arc' || t === 'Container';
     const c = this.add.container(0, 0); c.ax = o.x; c.ay = o.y; c.h = h; c.flat = flat; c.setDepth(o.depth || 0);
     o.setPosition(0, 0); c.add(o); this.proj.add(c);
-    o.once('destroy', () => { c.remove(o); c.destroy(); });
+    o.once('destroy', () => { if (this.sys.settings.status !== Phaser.Scenes.RUNNING || !c.scene) return; c.remove(o); c.destroy(); });
     this.placeProj(c); return o;
   }
   placeProj(c) { const p = this.v3.project(c.ax, c.ay, c.h); c.setPosition(p.x, p.y).setScale(p.s, c.flat ? p.s * 0.5 : p.s).setVisible(p.vis); }
