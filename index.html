@@ -41,6 +41,29 @@ footer b{color:var(--sand)}
 <header><h1>Pip Party</h1><p>Play against bots, or find an online match with anyone.</p></header>
 <div id="wrap"><div id="game"></div><div id="nickbox" hidden><form><label for="nickin">Pick a nickname</label><input id="nickin" maxlength="12" autocomplete="nickname" placeholder="Up to 12 letters"><button type="submit">Play</button></form></div></div>
 <footer><b>Controls:</b> arrow keys or WASD to move, Space to roll, dash and fire, Esc for the menu. On a phone or touchscreen, tap the buttons and hold your finger where you want your Pip to go.</footer>
+<script>
+/* If something breaks before or during startup, show the reason in the game box instead of a blank blue screen. */
+(function () {
+  var shown = false;
+  function show(msg) {
+    if (shown) return; shown = true;
+    var g = document.getElementById('game'); if (!g) return;
+    var d = document.createElement('div');
+    d.style.cssText = 'position:absolute;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;color:#fff;font:600 16px system-ui,sans-serif;background:rgba(18,53,91,.92);border-radius:18px';
+    d.innerHTML = '<div><div style="font-size:22px;margin-bottom:10px">The game hit a problem</div><div style="opacity:.85;max-width:560px;word-break:break-word"></div><div style="margin-top:14px;opacity:.7;font-size:13px">Please send a screenshot of this message. Tap to close it.</div></div>';
+    d.onclick = function () { d.remove(); };
+    d.children[0].children[1].textContent = msg;
+    g.appendChild(d);
+  }
+  window.__pipShowError = show;
+  window.addEventListener('error', function (e) {
+    if (e.target && e.target.tagName === 'SCRIPT') { if (/phaser/.test(e.target.src)) show('The game engine could not download (' + e.target.src.split('/')[2] + '). A blocker, school or work network, or a bad connection may be stopping it.'); return; }
+    if (/(Phaser|THREE) is not defined|Can't find variable: (Phaser|THREE)/.test(e.message || '')) return show('The game engine could not download. A blocker, school or work network, or a bad connection may be stopping it. Try reloading.');
+    show((e.message || 'Error') + (e.lineno ? ' (line ' + e.lineno + ')' : '') + ' · ' + navigator.userAgent);
+  }, true);
+  window.addEventListener('unhandledrejection', function (e) { var r = e.reason; show('Unhandled: ' + (r && (r.stack || r.message) || r) + ' · ' + navigator.userAgent); });
+})();
+</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>window.PIP_SUPABASE = {"url": "https://bsbjzxjsxxebzzomgejg.supabase.co", "key": "sb_publishable_m7_fVSUk1IQAvzlo91ys_g_byWetlYJ"};</script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"></script>
@@ -2680,11 +2703,11 @@ class Overlay extends Phaser.Scene {
   }
 }
 
-const start = () => window.pipGame = new Phaser.Game({
+const start = () => { if (!window.Phaser) return window.__pipShowError('The game engine did not load. Check your connection or any ad or script blocker, then reload.'); window.pipGame = new Phaser.Game({
   type: Phaser.AUTO, transparent: true, parent: 'game', input: { keyboard: { capture: [32, 37, 38, 39, 40] } }, width: W, height: H, backgroundColor: '#12355b',
   scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_HORIZONTALLY },
   scene: [Title, Locker, Queue, Board, CoinStorm, BumperRink, TickTock, LanternHunt, PaintGrab, CannonKeeper, GemDig, TileDrop, End, Overlay]
-});
+}); };
 const fontReady = document.fonts ? Promise.race([document.fonts.load('700 24px "Baloo 2"'), new Promise(r => setTimeout(r, 1500))]) : Promise.resolve();
 fontReady.then(start, start);
 }
