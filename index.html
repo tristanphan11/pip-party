@@ -894,9 +894,63 @@ class View3D {
     for (const f of this.anim) f(t);
     if (this.stars) this.stars.rotation.y = t * 0.005;
     V3.renderer.render(this.scene, this.cam);
+    if (this.dice && this.dice.length) this.renderDice(t, dt);
     // keep the 3D canvas lined up with the game canvas
     const pcv = this.s.game.canvas, st = V3.canvas.style;
     if (st.width !== pcv.style.width || st.marginLeft !== pcv.style.marginLeft) { st.width = pcv.style.width; st.height = pcv.style.height; st.marginLeft = pcv.style.marginLeft; st.marginTop = pcv.style.marginTop; }
+  }
+  /* ---- cartoon dice: drawn in a screen-space overlay that follows Phaser proxy containers ---- */
+  diceSetup() {
+    if (this.ov) return;
+    this.ov = new THREE.Scene(); this.ocam = new THREE.OrthographicCamera(0, W, 0, -H, -600, 600);
+    this.ov.add(new THREE.AmbientLight(0xffffff, 0.55)); const dl = new THREE.DirectionalLight(0xffffff, 0.75); dl.position.set(-0.4, 0.8, 1); this.ov.add(dl);
+    const grad = new Uint8Array([90, 90, 90, 180, 180, 180, 255, 255, 255]); // 3 tone cel shading
+    this.toonGrad = new THREE.DataTexture(grad, 3, 1, THREE.RGBFormat); this.toonGrad.minFilter = this.toonGrad.magFilter = THREE.NearestFilter; this.toonGrad.needsUpdate = true; this.disposables.push(this.toonGrad);
+    // rounded cube: push box vertices out from an inner box
+    const S = 38, r = 11, g = new THREE.BoxGeometry(S * 2, S * 2, S * 2, 8, 8, 8), pos = g.attributes.position, v = new THREE.Vector3(), inner = S - r;
+    for (let i = 0; i < pos.count; i++) { v.fromBufferAttribute(pos, i); const c = new THREE.Vector3(Math.max(-inner, Math.min(inner, v.x)), Math.max(-inner, Math.min(inner, v.y)), Math.max(-inner, Math.min(inner, v.z)));
+      v.sub(c).normalize().multiplyScalar(r).add(c); pos.setXYZ(i, v.x, v.y, v.z); }
+    g.computeVertexNormals(); this.dieGeo = this.geo(g);
+    this.pipGeo = this.geo(new THREE.SphereGeometry(7.2, 14, 10));
+    this.outlineMat = this.basic({ color: 0x12355b, side: THREE.BackSide });
+    this.pipMat = new THREE.MeshToonMaterial({ color: 0x12355b, gradientMap: this.toonGrad }); this.disposables.push(this.pipMat);
+    this.pipRed = new THREE.MeshToonMaterial({ color: 0xe63946, gradientMap: this.toonGrad }); this.disposables.push(this.pipRed);
+    this.dieShadowMat = this.basic({ color: 0x000000, transparent: true, opacity: 0.3, depthWrite: false });
+  }
+  addDie(c, tint) {
+    this.diceSetup(); this.dice = this.dice || [];
+    const S = 38, PIPS = { 1: [[0, 0]], 2: [[-1, -1], [1, 1]], 3: [[-1, -1], [0, 0], [1, 1]], 4: [[-1, -1], [1, -1], [-1, 1], [1, 1]], 5: [[-1, -1], [1, -1], [0, 0], [-1, 1], [1, 1]], 6: [[-1, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [1, 1]] };
+    // face value -> [normal axis, sign]. Opposite faces add to 7.
+    const FACES = { 1: ['z', 1], 6: ['z', -1], 2: ['y', 1], 5: ['y', -1], 3: ['x', 1], 4: ['x', -1] };
+    const holder = new THREE.Group(), die = new THREE.Group(); holder.add(die); this.ov.add(holder);
+    const mat = new THREE.MeshToonMaterial({ color: tint, gradientMap: this.toonGrad }); this.disposables.push(mat);
+    die.add(new THREE.Mesh(this.dieGeo, mat));
+    const ol = new THREE.Mesh(this.dieGeo, this.outlineMat); ol.scale.setScalar(1.09); die.add(ol);
+    for (const f in FACES) { const [ax, sg] = FACES[f];
+      for (const [u, w] of PIPS[f]) { const m = new THREE.Mesh(this.pipGeo, +f === 1 ? this.pipRed : this.pipMat), d = 18.5;
+        if (+f === 1) m.scale.setScalar(1.45);
+        const p = ax === 'z' ? [u * d * sg, -w * d, S * sg] : ax === 'y' ? [u * d, S * sg, w * d * sg] : [S * sg, -w * d, -u * d * sg];
+        m.position.set(...p); m.scale[ax] *= 0.32; m.position[ax] -= sg * 1.2; die.add(m); } }
+    const sh = new THREE.Mesh(this.shadowGeo || (this.shadowGeo = this.geo(new THREE.CircleGeometry(1, 20))), this.dieShadowMat); this.ov.add(sh);
+    die.quaternion.setFromEuler(new THREE.Euler(Math.random() * 6, Math.random() * 6, Math.random() * 6));
+    const D = { c, holder, die, sh, mat, spin: new THREE.Vector3(9 + Math.random() * 6, 11 + Math.random() * 6, 4), target: null };
+    this.dice.push(D); return D;
+  }
+  dieValue(D, v) {
+    const E = { 1: [0, 0, 0], 6: [0, Math.PI, 0], 2: [Math.PI / 2, 0, 0], 5: [-Math.PI / 2, 0, 0], 3: [0, -Math.PI / 2, 0], 4: [0, Math.PI / 2, 0] }[v];
+    D.target = new THREE.Quaternion().setFromEuler(new THREE.Euler(...E));
+  }
+  removeDie(D) { this.ov.remove(D.holder); this.ov.remove(D.sh); this.dice = this.dice.filter(x => x !== D); }
+  renderDice(t, dt) {
+    const R = V3.renderer;
+    for (const D of this.dice) { const c = D.c;
+      D.holder.position.set(c.x, -c.y, 100); const k = 1.2; D.holder.scale.set(c.scaleX * k, c.scaleY * k, (c.scaleX + c.scaleY) / 2 * k);
+      D.holder.rotation.set(0.42, -0.55, -c.angle * Math.PI / 180 * 0.4); D.holder.visible = c.visible && c.alpha > 0.05;
+      if (D.target) D.die.quaternion.slerp(D.target, Math.min(1, dt * 14));
+      else { const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(D.spin.x * dt, D.spin.y * dt, D.spin.z * dt)); D.die.quaternion.premultiply(q); }
+      D.mat.opacity = c.alpha; D.mat.transparent = c.alpha < 1;
+      const sh = c.shadow; D.sh.position.set(sh.x, -sh.y, -200); D.sh.scale.set(48 * sh.scaleX, 11 * sh.scaleY, 1); D.sh.visible = sh.visible && D.holder.visible; }
+    R.autoClear = false; R.clearDepth(); R.render(this.ov, this.ocam); R.autoClear = true;
   }
   destroy() {
     V3.canvas.style.display = 'none';
@@ -1182,63 +1236,146 @@ class Title extends Phaser.Scene {
     makeTextures(this);
     if (Net.mroom) Net.leaveMatch();
     setLocalSeats(); makeChars(this);
-    this.cameras.main.setBackgroundColor('#1d4e89');
-    const g = this.add.graphics();
-    g.fillStyle(0xf4d58d).fillRoundedRect(80, 50, 800, 500, 36);
-    g.fillStyle(0xe9c46a).fillRoundedRect(80, 450, 800, 100, { tl: 0, tr: 0, bl: 36, br: 36 });
-    txt(this, W / 2, 125, 'Pip Party', 88, '#12355b', { fontStyle: '800' });
-    txt(this, W / 2, 192, 'Pick a map, grab items, and race to the star chest.', 24, '#3d405b');
-    COLORS.forEach((c, i) => {
-      const p = this.add.image(330 + i * 100, 270, 'pip' + i).setScale(1.5);
-      this.tweens.add({ targets: p, y: 256, duration: 420, yoyo: true, repeat: -1, delay: i * 120, ease: 'Sine.inOut' });
-      txt(this, 330 + i * 100, 330, NAMES[i], 20, '#3d405b');
+    this.cameras.main.setBackgroundColor('#1d4e89').fadeIn(350, 11, 34, 64);
+    this.menuArt();
+    // ---- background: gradient, turning sunburst, drifting confetti ----
+    const bg = this.add.graphics(); bg.fillGradientStyle(0x3a7bd5, 0x3a7bd5, 0x173d73, 0x173d73, 1).fillRect(0, 0, W, H);
+    const burst = this.add.container(300, 300), rays = this.add.graphics(); burst.add(rays);
+    for (let k = 0; k < 18; k++) { const a0 = k / 18 * Math.PI * 2, a1 = a0 + Math.PI / 18; rays.fillStyle(0xffffff, k % 2 ? 0.05 : 0.09).slice(0, 0, 900, a0, a1).fillPath(); }
+    this.tweens.add({ targets: burst, angle: 360, duration: 60000, repeat: -1 });
+    const glow = this.add.circle(300, 300, 230, 0xffe066, 0.12); this.tweens.add({ targets: glow, scale: 1.15, alpha: 0.2, duration: 1800, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+    const conf = [0xff6b4a, 0xffd23f, 0x4cc9f0, 0x8ac926, 0x9b5de5, 0xff5dc8];
+    for (let k = 0; k < 26; k++) {
+      const kind = k % 3, o = kind === 0 ? this.add.image(0, 0, 'mstar').setTint(conf[k % 6]) : kind === 1 ? this.add.image(0, 0, 'mcoin') : this.add.rectangle(0, 0, 8, 14, conf[k % 6]);
+      const fly = () => { o.setPosition(Math.random() * W, H + 30).setScale(0.5 + Math.random() * 0.6).setAlpha(0.5 + Math.random() * 0.4);
+        this.tweens.add({ targets: o, y: -40, x: o.x + (Math.random() - 0.5) * 200, angle: (Math.random() - 0.5) * 720, duration: 7000 + Math.random() * 7000, onComplete: fly }); };
+      fly(); o.y = Math.random() * H;
+    }
+    // ---- logo: bouncy letters ----
+    const word = 'Pip Party', sizes = 92; let lx = 0; const letters = [];
+    const style = { fontFamily: FONT, fontSize: sizes + 'px', fontStyle: '800', color: '#ffd23f', stroke: '#12355b', strokeThickness: 14, shadow: { offsetX: 0, offsetY: 8, color: '#0b2240', blur: 0, fill: true, stroke: true } };
+    const meas = [...word].map(ch => { const t = this.add.text(0, 0, ch === ' ' ? 'i' : ch, style).setVisible(false); const w = t.width - 14; t.destroy(); return ch === ' ' ? 22 : w; });
+    const total = meas.reduce((x, y) => x + y, 0); lx = 300 - total / 2;
+    [...word].forEach((ch, i) => { if (ch !== ' ') { const t = this.add.text(lx + meas[i] / 2, 104, ch, style).setOrigin(0.5).setColor(i < 3 ? '#ffd23f' : '#ffffff');
+        t.y = -120; this.tweens.add({ targets: t, y: 104, duration: 700, delay: 120 + i * 70, ease: 'Bounce.out' });
+        this.tweens.add({ targets: t, y: 94, duration: 900, delay: 1200 + i * 110, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+        this.tweens.add({ targets: t, angle: { from: -4, to: 4 }, duration: 1300 + i * 40, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+        letters.push(t); } lx += meas[i]; });
+    const sparkle = this.add.image(300 + total / 2 + 6, 62, 'mstar').setTint(0xffffff).setScale(0);
+    this.tweens.add({ targets: sparkle, scale: { from: 0, to: 1.4 }, angle: 180, duration: 700, yoyo: true, repeat: -1, repeatDelay: 1400, delay: 1500 });
+    const rib = this.add.container(300, 172); const rg = this.add.graphics();
+    rg.fillStyle(0xc0392b).fillTriangle(-180, -4, -150, -4, -150, 26).fillTriangle(180, -4, 150, -4, 150, 26);
+    rg.fillStyle(0xff6b4a).fillRoundedRect(-160, -20, 320, 40, 10);
+    rib.add([rg, txt(this, 0, 0, 'Roll. Race. Grab the star!', 22, '#ffffff', { fontStyle: '800' })]); rib.setScale(0); this.tweens.add({ targets: rib, scale: 1, duration: 500, delay: 900, ease: 'Back.out' });
+    // ---- stage with the four tokens ----
+    const st = this.add.graphics();
+    st.fillStyle(0x0b2240, 0.35).fillEllipse(300, 470, 470, 92);
+    st.fillStyle(0x9b5de5).fillEllipse(300, 456, 450, 86); st.fillStyle(0xc77dff).fillEllipse(300, 448, 450, 80);
+    for (let k = 0; k < 12; k++) st.fillStyle(k % 2 ? 0xffd23f : 0xffffff).fillCircle(300 + Math.cos(k / 12 * Math.PI * 2) * 210, 448 + Math.sin(k / 12 * Math.PI * 2) * 36, 4.5);
+    this.lights = []; for (let k = 0; k < 12; k++) this.lights.push(this.add.circle(300 + Math.cos(k / 12 * Math.PI * 2) * 210, 448 + Math.sin(k / 12 * Math.PI * 2) * 36, 4.5, 0xffffff));
+    this.time.addEvent({ delay: 180, loop: true, callback: () => { this.lt = (this.lt || 0) + 1; this.lights.forEach((l, k) => l.setFillStyle((k + this.lt) % 3 ? 0xffd23f : 0xffffff, (k + this.lt) % 3 === 0 ? 1 : 0.55)); } });
+    const spots = [[165, 432], [255, 420], [345, 420], [435, 432]];
+    this.toks = spots.map(([x, y], i) => {
+      makeCharTex(this, 'tpip' + i, G.cos[i] || BOT_COS[i], 2);
+      const sh = this.add.ellipse(x, y + 10, 64, 14, 0x000000, 0.25);
+      const im = this.add.image(x, y, 'tpip' + i).setOrigin(0.5, 0.82).setScale(0).setInteractive({ useHandCursor: true });
+      this.tweens.add({ targets: im, scale: 0.95, duration: 450, delay: 600 + i * 130, ease: 'Back.out', onComplete: () => this.tweens.add({ targets: im, scaleY: 1.0, scaleX: 0.92, duration: 520 + i * 40, yoyo: true, repeat: -1, ease: 'Sine.inOut' }) });
+      const tag = this.add.container(x, y + 34); const tb = this.add.graphics(); const tn = txt(this, 0, 0, NAMES[i], 16, '#ffffff', { fontStyle: '800' });
+      tb.fillStyle(COLORS[i]).fillRoundedRect(-tn.width / 2 - 10, -12, tn.width + 20, 24, 12); tb.lineStyle(3, 0x12355b).strokeRoundedRect(-tn.width / 2 - 10, -12, tn.width + 20, 24, 12);
+      tag.add([tb, tn]);
+      im.on('pointerdown', () => this.hopTok(i));
+      return { im, sh, x, y };
     });
-    this.tix = txt(this, 800, 80, '', 20, '#12355b');
-    const showTix = () => this.tix.setText(`Tickets: ${Profile.data.tickets}`);
-    showTix(); Profile.onChange = () => { if (this.scene.isActive()) { showTix(); setLocalSeats(); makeChars(this); } };
-    txt(this, 230, 374, 'Rounds:', 22, '#12355b');
-    this.rounds = 6;
-    const opts = [3, 6, 10];
-    const pills = opts.map((n, k) => {
-      const t = txt(this, 320 + k * 56, 374, String(n), 26, '#12355b').setInteractive({ useHandCursor: true });
-      t.on('pointerdown', () => { this.rounds = n; pills.forEach((q, j) => q.setColor(opts[j] === n ? '#ff6b4a' : '#12355b').setScale(opts[j] === n ? 1.25 : 1)); });
-      return t;
-    });
-    pills[1].setColor('#ff6b4a').setScale(1.25);
-    // mode picker
+    this.time.addEvent({ delay: 2200, loop: true, callback: () => this.hopTok(Math.floor(Math.random() * 4)) });
+    // ---- setup panel ----
+    const P = this.add.container(W + 380, 0); this.tweens.add({ targets: P, x: 0, duration: 650, delay: 250, ease: 'Back.out' });
+    const pg = this.add.graphics();
+    pg.fillStyle(0x0b2240, 0.4).fillRoundedRect(596, 76, 340, 504, 30);
+    pg.fillStyle(0xfff4d6).fillRoundedRect(590, 66, 340, 504, 30); pg.lineStyle(5, 0x12355b).strokeRoundedRect(590, 66, 340, 504, 30);
+    pg.fillStyle(0x12355b).fillRoundedRect(590, 66, 340, 52, { tl: 30, tr: 30, bl: 0, br: 0 });
+    P.add([pg, txt(this, 760, 92, 'Game setup', 24, '#ffd23f', { fontStyle: '800' })]);
+    const label = (y, s) => P.add(txt(this, 614, y, s, 17, '#6c584c', { fontStyle: '800' }).setOrigin(0, 0.5));
+    // mode
     this.mode = G.pickMode || 'party';
-    txt(this, 540, 374, 'Mode:', 22, '#12355b');
-    const mo = [['party', 'Party'], ['brawl', 'Brawl']].map(([k, l], i) => { const t = txt(this, 630 + i * 100, 374, l, 24, '#12355b').setInteractive({ useHandCursor: true }); t.key = k; return t; });
-    const showMode = () => mo.forEach(t => t.setColor(t.key === this.mode ? '#ff6b4a' : '#12355b').setScale(t.key === this.mode ? 1.2 : 1));
-    mo.forEach(t => t.on('pointerdown', () => { this.mode = G.pickMode = t.key; showMode(); if (this.modeTip) this.modeTip.destroy();
-      this.modeTip = txt(this, W / 2, 342, t.key === 'brawl' ? 'Brawl: everyone has 20 health. Attack items, spikes and knockouts!' : 'Party: the classic race for stars and coins.', 16, '#6c584c');
-      this.tweens.add({ targets: this.modeTip, alpha: 0, delay: 2500, duration: 500 }); }));
+    label(138, 'MODE');
+    const modeTip = txt(this, 760, 196, '', 14, '#6c584c'); P.add(modeTip);
+    const modeChips = [['party', 'Party', 0xff6b4a], ['brawl', 'Brawl', 0xe63946]].map(([k, l, c], i) => this.chip(P, 680 + i * 160, 166, l, 146, c, () => { this.mode = G.pickMode = k; showMode(); }));
+    const showMode = () => { modeChips.forEach((c, i) => c.set(['party', 'brawl'][i] === this.mode)); modeTip.setText(this.mode === 'brawl' ? 'Health, attack items and knockouts!' : 'The classic race for stars and coins.'); };
     showMode();
-    // map picker
+    // rounds
+    this.rounds = G.pickRounds || 6; label(224, 'ROUNDS');
+    const rc = [3, 6, 10].map((n, i) => this.chip(P, 656 + i * 104, 252, String(n), 92, 0x2a9d8f, () => { this.rounds = G.pickRounds = n; showR(); }));
+    const showR = () => rc.forEach((c, i) => c.set([3, 6, 10][i] === this.rounds)); showR();
+    // map
     const mopts = [...MAP_KEYS, 'random'], mlabel = { island: 'Island', sakura: 'Sakura', desert: 'Desert', speedway: 'Speedway', random: 'Random' };
-    this.mapSel = G.pickMap || 'random';
-    txt(this, 168, 418, 'Map:', 22, '#12355b');
-    const blurb = txt(this, W / 2, 442, '', 16, '#6c584c');
-    const mp = mopts.map((k, i) => txt(this, 270 + i * 118, 418, mlabel[k], 22, '#12355b').setInteractive({ useHandCursor: true }));
-    const showMap = () => { mp.forEach((t, i) => t.setColor(mopts[i] === this.mapSel ? '#ff6b4a' : '#12355b').setScale(mopts[i] === this.mapSel ? 1.18 : 1));
-      blurb.setText(this.mapSel === 'random' ? 'A surprise map every game' : `${MAPS[this.mapSel].name}: ${MAPS[this.mapSel].blurb}`); };
-    mp.forEach((t, i) => t.on('pointerdown', () => { this.mapSel = G.pickMap = mopts[i]; showMap(); }));
+    const mcol = { island: 0x2ec4b6, sakura: 0xff5dc8, desert: 0xf4a261, speedway: 0x7b2cbf, random: 0x5c6b8a };
+    this.mapSel = G.pickMap || 'random'; label(296, 'MAP');
+    const mc = mopts.map((k, i) => this.chip(P, i < 3 ? 656 + i * 104 : 708 + (i - 3) * 104, i < 3 ? 324 : 366, mlabel[k], 96, mcol[k], () => { this.mapSel = G.pickMap = k; showMap(); }));
+    const blurb = txt(this, 760, 402, '', 14, '#6c584c', { align: 'center', wordWrap: { width: 300 } }); P.add(blurb);
+    const showMap = () => { mc.forEach((c, i) => c.set(mopts[i] === this.mapSel)); blurb.setText(this.mapSel === 'random' ? 'A surprise map every game' : `${MAPS[this.mapSel].name}: ${MAPS[this.mapSel].blurb}`); };
     showMap();
-    // Character art was already made when this menu opened; remaking it here would pull textures out from under the menu while it fades.
+    // buttons
     const go = () => { setLocalSeats(); newGame(this.rounds, this.mapSel === 'random' ? MAP_KEYS[Math.floor(Math.random() * MAP_KEYS.length)] : this.mapSel, this.mode); goScene(this, 'Board'); };
-    button(this, W / 2 - 250, 495, 'Play vs bots', go, 230);
-    button(this, W / 2, 495, 'Find match', () => this.scene.start('Queue'), 230, 0x2a9d8f);
-    button(this, W / 2 + 250, 495, 'Locker', () => this.scene.start('Locker'), 230, 0x9b5de5);
+    P.add(this.bigPlay(760, 460, go));
+    P.add(button(this, 682, 532, 'Find match', () => goScene(this, 'Queue'), 150, 0x2a9d8f));
+    P.add(button(this, 838, 532, 'Locker', () => goScene(this, 'Locker'), 150, 0x9b5de5));
     this.input.keyboard.once('keydown-SPACE', go);
+    // ---- profile chips ----
+    this.tix = txt(this, 0, 0, '', 18, '#12355b', { fontStyle: '800' });
+    const tixChip = this.add.container(110, 560); const tcg = this.add.graphics(); tixChip.add([tcg, this.add.image(-62, 0, 'mticket'), this.tix.setPosition(10, 0)]);
+    const showTix = () => { this.tix.setText(`${Profile.data.tickets} tickets`); tcg.clear().fillStyle(0xffd23f).fillRoundedRect(-88, -17, 176, 34, 17).lineStyle(3, 0x12355b).strokeRoundedRect(-88, -17, 176, 34, 17); };
+    showTix(); Profile.onChange = () => { if (this.scene.isActive()) { showTix(); setLocalSeats(); makeChars(this); } };
+    if (SITE) {
+      const nc = this.add.container(390, 560), ng = this.add.graphics(), nt = txt(this, 0, 0, '', 18, '#ffffff', { fontStyle: '800' });
+      nc.add([ng, nt]).setSize(260, 34).setInteractive({ useHandCursor: true });
+      const show = () => { nt.setText(`${Profile.data.nick || 'Pick a name'}  ✎`); const w = Math.max(160, nt.width + 36); ng.clear().fillStyle(0x12355b).fillRoundedRect(-w / 2, -17, w, 34, 17).lineStyle(3, 0x4cc9f0).strokeRoundedRect(-w / 2, -17, w, 34, 17); }; show();
+      nc.on('pointerdown', () => askNick().then(show));
+    }
     if (data && data.note) {
       const n = txt(this, W / 2, 30, data.note, 20, '#12355b', { backgroundColor: '#ffd23f', padding: { x: 14, y: 6 } }).setDepth(50);
       this.tweens.add({ targets: n, alpha: 0, delay: 5000, duration: 600, onComplete: () => n.destroy() });
     }
-    if (SITE) {
-      const nt = txt(this, 160, 80, '', 20, '#12355b').setInteractive({ useHandCursor: true });
-      const show = () => nt.setText(`Name: ${Profile.data.nick || 'pick one'} (edit)`); show();
-      nt.on('pointerdown', () => askNick().then(show));
-    }
+  }
+  hopTok(i) {
+    const t = this.toks && this.toks[i]; if (!t || t.busy) return; t.busy = true; SFX.play('hop', i);
+    this.tweens.add({ targets: t.sh, scaleX: 0.6, alpha: 0.12, duration: 220, yoyo: true });
+    this.tweens.add({ targets: t.im, y: t.y - 54, duration: 220, ease: 'Quad.out', yoyo: true, onComplete: () => { t.busy = false; FX.burst(this, t.x, t.y, { count: 10, tint: [0xffd23f, 0xffffff, 0xff8fab], gravity: 300, speed: { min: 60, max: 160 } }); } });
+    if (Math.random() < 0.5) this.tweens.add({ targets: t.im, angle: 360, duration: 440, onComplete: () => t.im.setAngle(0) });
+  }
+  chip(P, x, y, label, w, col, cb) {
+    const c = this.add.container(x, y), g = this.add.graphics(), t = txt(this, 0, 0, label, 19, '#12355b', { fontStyle: '800' });
+    c.add([g, t]).setSize(w, 36).setInteractive({ useHandCursor: true }); P.add(c);
+    let on = false;
+    const draw = () => { g.clear(); g.fillStyle(0x0b2240, 0.25).fillRoundedRect(-w / 2, -14, w, 34, 14);
+      g.fillStyle(on ? col : 0xffffff).fillRoundedRect(-w / 2, -18, w, 34, 14); g.lineStyle(3, on ? 0x12355b : 0xd9c9a3).strokeRoundedRect(-w / 2, -18, w, 34, 14); t.setColor(on ? '#ffffff' : '#12355b').setY(-1); };
+    c.set = v => { const was = on; on = v; draw(); if (v && !was) { c.setScale(0.85); this.tweens.add({ targets: c, scale: 1, duration: 260, ease: 'Back.out' }); } };
+    c.on('pointerover', () => { if (!on) this.tweens.add({ targets: c, scale: 1.07, duration: 100 }); });
+    c.on('pointerout', () => this.tweens.add({ targets: c, scale: 1, duration: 100 }));
+    c.on('pointerdown', () => { SFX.play('click'); cb(); });
+    draw(); return c;
+  }
+  bigPlay(x, y, cb) {
+    const c = this.add.container(x, y), g = this.add.graphics(), w = 300, h = 64;
+    g.fillStyle(0xb8432c).fillRoundedRect(-w / 2, -h / 2 + 7, w, h, 22);
+    g.fillStyle(0xff6b4a).fillRoundedRect(-w / 2, -h / 2, w, h, 22); g.fillStyle(0xffffff, 0.25).fillRoundedRect(-w / 2 + 10, -h / 2 + 6, w - 20, 16, 8);
+    g.lineStyle(4, 0x12355b).strokeRoundedRect(-w / 2, -h / 2, w, h + 7, 22);
+    const t = txt(this, -10, -2, 'PLAY', 36, '#ffffff', { fontStyle: '800', stroke: '#12355b', strokeThickness: 7 });
+    const sub = txt(this, 92, 2, 'vs bots', 15, '#fff4d6', { fontStyle: '800' });
+    const shine = this.add.rectangle(-w, 0, 34, h + 20, 0xffffff, 0.35).setAngle(20);
+    const mg = this.make.graphics({ add: false }); mg.fillStyle(0xffffff).fillRoundedRect(x - w / 2, y - h / 2, w, h, 22); shine.setMask(mg.createGeometryMask());
+    c.add([g, shine, t, sub]).setSize(w, h).setInteractive({ useHandCursor: true });
+    this.tweens.add({ targets: shine, x: w, duration: 900, repeat: -1, repeatDelay: 1600, ease: 'Quad.inOut' });
+    c.on('pointerdown', () => { SFX.play('click'); c.setScale(0.92); cb(); });
+    c.setScale(0); this.tweens.add({ targets: c, scale: 1, duration: 500, delay: 800, ease: 'Back.out', onComplete: () => this.tweens.add({ targets: c, scale: 1.05, duration: 700, yoyo: true, repeat: -1, ease: 'Sine.inOut' }) });
+    return c;
+  }
+  menuArt() {
+    if (this.textures.exists('mstar')) return;
+    let g = this.make.graphics({ add: false }); const pts = [];
+    for (let k = 0; k < 10; k++) { const a = -Math.PI / 2 + k * Math.PI / 5, r = k % 2 ? 6 : 14; pts.push(new Phaser.Geom.Point(16 + Math.cos(a) * r, 16 + Math.sin(a) * r)); }
+    g.fillStyle(0xffffff).fillPoints(pts, true); g.generateTexture('mstar', 32, 32); g.destroy();
+    g = this.make.graphics({ add: false }); g.fillStyle(0xc99700).fillCircle(12, 13, 11); g.fillStyle(0xffd23f).fillCircle(12, 11, 11); g.fillStyle(0xfff3b0).fillCircle(9, 8, 3.5); g.generateTexture('mcoin', 24, 26); g.destroy();
+    g = this.make.graphics({ add: false }); g.fillStyle(0xff6b4a).fillRoundedRect(2, 4, 30, 18, 4); g.fillStyle(0xffffff).fillCircle(2, 13, 4).fillCircle(32, 13, 4); g.lineStyle(2, 0xffffff, 0.8).lineBetween(11, 7, 11, 19); g.generateTexture('mticket', 34, 26); g.destroy();
   }
 }
 
@@ -1649,7 +1786,8 @@ class Board extends Phaser.Scene {
     g.fillStyle(shade(34)).fillPoints([{ x: s, y: -s }, { x: s + d, y: -s - d }, { x: s + d, y: s - d }, { x: s, y: s }], true);
     g.fillStyle(tint).fillRoundedRect(-s, -s, s * 2, s * 2, 10);
     g.fillStyle(0xffffff, 0.35).fillRoundedRect(-s + 5, -s + 4, s * 2 - 10, 10, 5);
-    g.lineStyle(3, shade(45)).strokeRoundedRect(-s, -s, s * 2, s * 2, 10);
+    g.lineStyle(5, 0x12355b).strokeRoundedRect(-s, -s, s * 2, s * 2, 10);
+    g.lineStyle(4, 0x12355b).strokePoints([{ x: -s + 4, y: -s }, { x: -s + d, y: -s - d }, { x: s + d, y: -s - d }, { x: s + d, y: s - d }, { x: s, y: s - 4 }], false);
     const pipCol = front === 1 ? 0xe63946 : 0x12355b;
     for (const [u, v] of PIPS[front]) g.fillStyle(pipCol).fillCircle(u * 17, v * 17, 7);
     // pips on the top and side faces, squashed to fit the slant
@@ -1661,15 +1799,17 @@ class Board extends Phaser.Scene {
     const vals = fixed ? [fixed] : kind === 'triple' ? [r(), r(), r()] : kind === 'double' ? [r(), r()] : [r()];
     const n = vals.reduce((a, b) => a + b, 0);
     const xs = vals.length === 3 ? [W / 2 - 130, W / 2, W / 2 + 130] : vals.length === 2 ? [W / 2 - 70, W / 2 + 70] : [W / 2];
-    const dice = vals.map((v, i) => { const c = this.makeDie(); c.setPosition(xs[i], -80); c.shadow.setPosition(xs[i], 286).setScale(0.3); return c; });
+    const tintOf = () => fixed ? 0xffe6a7 : max < 6 ? 0xb9f6ca : kind === 'triple' ? 0xffd6e5 : kind === 'double' ? 0xd0f4de : 0xffffff;
+    const dice = vals.map((v, i) => { const c = this.makeDie(); c.setPosition(xs[i], -80); c.shadow.setPosition(xs[i], 286).setScale(0.3);
+      if (this.v3) { c.d3 = this.v3.addDie(c, tintOf()); c.g.setVisible(false); c.shadow.setAlpha(0); } return c; });
     dice.forEach((c, i) => { this.tweens.add({ targets: c, y: 230, duration: 650, ease: 'Bounce.out', delay: i * 90 }); this.tweens.add({ targets: c.shadow, scale: 1, duration: 650, delay: i * 90 }); });
     for (let k = 0; k < 16; k++) {
       dice.forEach(c => { this.drawDie(c, fixed && k > 10 ? fixed : fake(), fake(), fake(), fixed ? 0xffe6a7 : max < 6 ? 0xb9f6ca : kind === 'triple' ? 0xffd6e5 : kind === 'double' ? 0xd0f4de : 0xffffff);
-        c.angle = Phaser.Math.Between(-35, 35); c.scaleX = 0.8 + Math.random() * 0.25; });
+        if (c.d3) { c.angle = Phaser.Math.Between(-20, 20); c.scaleX = c.scaleY = 0.92 + Math.random() * 0.14; } else { c.angle = Phaser.Math.Between(-35, 35); c.scaleX = 0.8 + Math.random() * 0.25; } });
       if (k % 2) SFX.play('tick');
       await wait(this, 40 + k * 7);
     }
-    dice.forEach((c, i) => { this.drawDie(c, vals[i], fake(), fake(), fixed ? 0xffe6a7 : max < 6 ? 0xb9f6ca : kind === 'triple' ? 0xffd6e5 : kind === 'double' ? 0xd0f4de : 0xffffff); c.angle = 0; c.scaleX = 1;
+    dice.forEach((c, i) => { this.drawDie(c, vals[i], fake(), fake(), fixed ? 0xffe6a7 : max < 6 ? 0xb9f6ca : kind === 'triple' ? 0xffd6e5 : kind === 'double' ? 0xd0f4de : 0xffffff); c.angle = 0; c.scaleX = c.scaleY = 1; if (c.d3) this.v3.dieValue(c.d3, vals[i]);
       FX.burst(this, c.x, c.y, { count: 18, gravity: 250 }, e => this.U(e)); FX.punch(this, c, 1.35, 1); });
     this.cameras.main.shake(140, 0.005); SFX.play('dice');
     const sum = vals.length > 1 ? this.U(txt(this, W / 2, 310, `${vals.join(' + ')} = ${n}`, 34, '#ffd23f', { fontStyle: '800', stroke: '#12355b', strokeThickness: 6 }).setDepth(43).setScale(0)) : null;
@@ -1678,7 +1818,7 @@ class Board extends Phaser.Scene {
     // fly to the corner counter
     this.dieTxt.setText(String(n));
     await Promise.all(dice.map(c => tw(this, { targets: c, x: W - 80, y: 120, scale: 0.4, alpha: 0, duration: 320, ease: 'Quad.in' })));
-    dice.forEach(c => { c.shadow.destroy(); c.destroy(); }); if (sum) sum.destroy();
+    dice.forEach(c => { if (c.d3 && this.v3) this.v3.removeDie(c.d3); c.shadow.destroy(); c.destroy(); }); if (sum) sum.destroy();
     this.dieBox.setVisible(true).setScale(0).setY(120);
     await tw(this, { targets: this.dieBox, scale: 1, duration: 220, ease: 'Back.out' });
     return n;
