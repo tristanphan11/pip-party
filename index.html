@@ -104,19 +104,23 @@ function button(s, x, y, label, cb, w = 200, fill = 0xff6b4a) {
   return c;
 }
 
-const SHAPES = { cube: 'Cube', tri: 'Spike', gem: 'Gem', star: 'Star', bean: 'Bean', blob: 'Blob' };
+/* Player tokens: little board-game pieces. Each has a 3D model (buildToken) and an older flat shape used when 3D isn't available. */
+const SHAPES = { duck: 'Rubber Duck', rocket: 'Rocket', gift: 'Gift Box', cupcake: 'Cupcake', teapot: 'Teapot', robot: 'Robot', dino: 'Dino', crown: 'Crown' };
+const FLAT_SHAPE = { duck: 'blob', rocket: 'tri', gift: 'cube', cupcake: 'bean', teapot: 'blob', robot: 'cube', dino: 'gem', crown: 'star' };
 const SHAPE_KEYS = Object.keys(SHAPES);
 const PALETTE = [[0xff6b4a, 'Coral', 0], [0x4cc9f0, 'Sky', 0], [0x8ac926, 'Lime', 0], [0xffca3a, 'Sun', 0], [0x9b5de5, 'Grape', 15],
   [0xff5dc8, 'Bubblegum', 15], [0x2ec4b6, 'Mint', 15], [0xf1faee, 'Snow', 20], [0x5c6b8a, 'Slate', 20], [0xe63946, 'Ruby', 25]];
 const HATS = { none: ['No hat', 0], party: ['Party hat', 0], cap: ['Cap', 20], flower: ['Flower', 25], antenna: ['Antenna', 30],
   top: ['Top hat', 40], horns: ['Horns', 45], crown: ['Crown', 60], halo: ['Halo', 60] };
 const HEAD = { cube: 5, tri: 9, gem: 6, star: 6, bean: 5, blob: 5 };
-const BOT_COS = [{ shape: 'cube', color: 0xff6b4a, hat: 'none' }, { shape: 'tri', color: 0x4cc9f0, hat: 'cap' }, { shape: 'gem', color: 0x8ac926, hat: 'flower' }, { shape: 'star', color: 0xffca3a, hat: 'antenna' }];
+const OLD_SHAPE = { cube: 'gift', tri: 'rocket', gem: 'dino', star: 'crown', bean: 'cupcake', blob: 'duck' };
+const BOT_COS = [{ shape: 'duck', color: 0xff6b4a, hat: 'none' }, { shape: 'rocket', color: 0x4cc9f0, hat: 'none' }, { shape: 'cupcake', color: 0x8ac926, hat: 'none' }, { shape: 'robot', color: 0xffca3a, hat: 'antenna' }];
 const BASE_COLORS = [0xff6b4a, 0x4cc9f0, 0x8ac926, 0xffca3a];
 G.cos = BOT_COS.map(c => ({ ...c }));
 function cleanCos(c) {
   c = c && typeof c === 'object' ? c : {};
-  return { shape: SHAPES[c.shape] ? c.shape : 'cube', color: PALETTE.some(p => p[0] === c.color) ? c.color : 0xff6b4a, hat: HATS[c.hat] ? c.hat : 'none' };
+  const sh = SHAPES[c.shape] ? c.shape : OLD_SHAPE[c.shape] || 'duck';
+  return { shape: sh, color: PALETTE.some(p => p[0] === c.color) ? c.color : 0xff6b4a, hat: HATS[c.hat] ? c.hat : 'none' };
 }
 function drawHat(g, hat, hy) {
   if (hat === 'party') { g.fillStyle(0xff5dc8).fillTriangle(14, hy + 2, 34, hy + 2, 24, hy - 20); g.fillStyle(0xffffff).fillTriangle(19, hy - 4, 29, hy - 4, 24, hy - 13); g.fillStyle(0xffd23f).fillCircle(24, hy - 20, 4); }
@@ -130,6 +134,7 @@ function drawHat(g, hat, hy) {
   if (hat === 'halo') { g.lineStyle(4, 0xffe066).strokeEllipse(24, hy - 9, 26, 8); }
 }
 function drawChar(g, shape, col, hat = 'none') {
+  shape = FLAT_SHAPE[shape] || shape;
   g.translateCanvas(0, 16);
   const dark = Phaser.Display.Color.IntegerToColor(col).darken(25).color;
   const poly = (pts, dy) => pts.map(([x, y]) => new Phaser.Geom.Point(x, y + dy));
@@ -149,16 +154,18 @@ function drawChar(g, shape, col, hat = 'none') {
   g.fillStyle(0x1b1b2f).fillCircle(19, ey + 1, 2.6).fillCircle(31, ey + 1, 2.6);
   drawHat(g, hat, HEAD[shape]);
 }
-function makeCharTex(s, key, c) {
+function makeCharTex(s, key, c, scale = 1) {
+  const cv = threeReady() && tokenSnapshot(c, scale);
   if (s.textures.exists(key)) s.textures.remove(key);
-  const g = s.make.graphics({ add: false }); drawChar(g, c.shape, c.color, c.hat); g.generateTexture(key, 48, 82); g.destroy();
+  if (cv) { s.textures.addCanvas(key, cv); return; }
+  const g = s.make.graphics({ add: false }); if (scale !== 1) g.scaleCanvas(scale, scale); drawChar(g, c.shape, c.color, c.hat); g.generateTexture(key, 48 * scale, 82 * scale); g.destroy();
 }
 function makeChars(s) { G.cos.forEach((c, i) => { COLORS[i] = c.color; makeCharTex(s, 'pip' + i, c); }); }
 
 /* ---------------- Profile: tickets and cosmetics ---------------- */
 const Profile = {
   key: 'pipparty.profile.v1', data: null, chain: Promise.resolve(),
-  defaults() { return { tickets: 60, colors: PALETTE.filter(p => !p[2]).map(p => p[0]), hats: ['none', 'party'], eq: { shape: 'cube', color: 0xff6b4a, hat: 'party' }, games: 0, wins: 0 }; },
+  defaults() { return { tickets: 60, colors: PALETTE.filter(p => !p[2]).map(p => p[0]), hats: ['none', 'party'], eq: { shape: 'duck', color: 0xff6b4a, hat: 'none' }, games: 0, wins: 0 }; },
   fix(d) {
     const base = this.defaults(); d = d && typeof d === 'object' ? d : {};
     return { tickets: Number.isFinite(d.tickets) ? Math.max(0, Math.floor(d.tickets)) : base.tickets,
@@ -518,6 +525,122 @@ function threeReady() {
 }
 const col3 = c => new THREE.Color(c);
 
+/* ---- Tokens: original party-themed game pieces, built from simple shapes. Front faces +z. Height is about 70 units. ---- */
+function buildToken(c, M) {
+  const g = new THREE.Group(), parts = { spin: [], flame: null, eyes: [] };
+  const col = c.color, dark = new THREE.Color(col).multiplyScalar(0.62).getHex();
+  const ph = (color, o = {}) => M.mat(Object.assign({ color, shininess: 70, specular: 0x555555 }, o));
+  const mesh = (geo, mat, x = 0, y = 0, z = 0) => { const m = new THREE.Mesh(M.geo(geo), mat); m.position.set(x, y, z); g.add(m); return m; };
+  const S = (r, w = 16, h = 12) => new THREE.SphereGeometry(r, w, h), C = (rt, rb, h, n = 16, open = false) => new THREE.CylinderGeometry(rt, rb, h, n, 1, open), B = (x, y, z) => new THREE.BoxGeometry(x, y, z);
+  const body = ph(col), deep = ph(dark), gold = ph(0xffd23f, { specular: 0xffffff, shininess: 90 }), white = ph(0xfdfcf7), black = ph(0x1b1b2f), red = ph(0xe63946);
+  const eye = (x, y, z, r = 2.6) => { const e = mesh(S(r, 8, 6), black, x, y, z); parts.eyes.push(e); const sp = mesh(S(r * 0.35, 6, 4), white, x + r * 0.3, y + r * 0.35, z + r * 0.7); return e; };
+  // pedestal
+  mesh(C(19, 21, 5, 28), gold, 0, 2.5, 0); mesh(C(16.5, 16.5, 1.4, 28), deep, 0, 5.4, 0);
+  let top = 60;
+  switch (c.shape) {
+    case 'duck': {
+      const b = mesh(S(15), body, 0, 19, -1); b.scale.set(1.05, 0.82, 1.25);
+      const tail = mesh(new THREE.ConeGeometry(6, 12, 10), body, 0, 26, -18); tail.rotation.x = -1.0;
+      mesh(S(10.5), body, 0, 36, 6);
+      const beak = mesh(S(5.2, 10, 8), ph(0xff9f1c), 0, 34.5, 16); beak.scale.set(1.25, 0.5, 1.15);
+      for (const sx of [-1, 1]) { const w = mesh(S(7, 10, 8), deep, sx * 14, 20, -2); w.scale.set(0.45, 0.8, 1.2); eye(sx * 4.2, 38.5, 14.5, 2.2); }
+      top = 46; break; }
+    case 'rocket': {
+      mesh(C(10, 11, 36, 18), white, 0, 25, 0); const nose = mesh(new THREE.ConeGeometry(10, 18, 18), body, 0, 52, 0);
+      mesh(C(11.3, 11.3, 4, 18), body, 0, 12, 0);
+      const win = mesh(C(5.5, 5.5, 2, 16), ph(0x4cc9f0, { emissive: 0x0b3954 }), 0, 33, 10); win.rotation.x = Math.PI / 2;
+      const rim = mesh(new THREE.TorusGeometry(5.8, 1.2, 6, 16), gold, 0, 33, 10.6);
+      for (let k = 0; k < 3; k++) { const a = k / 3 * Math.PI * 2 + Math.PI / 2; const f = mesh(B(2, 14, 9), body, Math.cos(a) * 12, 13, Math.sin(a) * 12); f.rotation.y = -a; }
+      const fl = mesh(new THREE.ConeGeometry(6, 10, 10), M.basic ? M.basic({ color: 0xffb703 }) : ph(0xffb703, { emissive: 0xff7b00 }), 0, 7, 0); fl.rotation.x = Math.PI; fl.visible = false; parts.flame = fl;
+      top = 61; break; }
+    case 'gift': {
+      mesh(B(28, 26, 28), body, 0, 19, 0); mesh(B(31, 6, 31), deep, 0, 33, 0);
+      mesh(B(6, 27, 28.6), white, 0, 19, 0); mesh(B(28.6, 27, 6), white, 0, 19, 0); mesh(B(6.6, 6.6, 31.6), white, 0, 33, 0); mesh(B(31.6, 6.6, 6.6), white, 0, 33, 0);
+      for (const sx of [-1, 1]) { const loop = mesh(new THREE.TorusGeometry(6, 2.2, 8, 16), white, sx * 6, 41, 0); loop.rotation.set(0, Math.PI / 2, sx * 0.6); }
+      mesh(S(3.2, 8, 6), white, 0, 38, 0); eye(-5, 22, 14.4); eye(5, 22, 14.4);
+      top = 46; break; }
+    case 'cupcake': {
+      mesh(C(15, 11, 18, 12), body, 0, 14, 0);
+      for (let k = 0; k < 12; k++) { const a = k / 12 * Math.PI * 2; const r = mesh(B(1.6, 18.2, 2), deep, Math.cos(a) * 13.1, 14, Math.sin(a) * 13.1); r.rotation.y = -a; r.rotation.z = 0; }
+      const f1 = mesh(S(16), ph(0xfff1f7), 0, 27, 0); f1.scale.set(1, 0.42, 1);
+      const f2 = mesh(S(12), ph(0xffc8e2), 0, 33, 0); f2.scale.set(1, 0.5, 1);
+      const f3 = mesh(S(8), ph(0xfff1f7), 0, 38, 0); f3.scale.set(1, 0.6, 1);
+      mesh(S(4.5, 10, 8), red, 0, 45, 0); const st = mesh(C(0.6, 0.6, 6, 5), ph(0x2d6a4f), 1.5, 50, 0); st.rotation.z = -0.4;
+      const sprCols = [0x4cc9f0, 0xffd23f, 0x8ac926, 0x9b5de5];
+      for (let k = 0; k < 10; k++) { const a = k * 2.4, r = 6 + (k % 3) * 3; const sp = mesh(B(1.2, 1.2, 3.4), ph(sprCols[k % 4]), Math.cos(a) * r, 31 + (k % 2) * 3, Math.sin(a) * r); sp.rotation.set(k, k * 2, 0); }
+      eye(-4.6, 15, 14.2, 2.2); eye(4.6, 15, 14.2, 2.2);
+      top = 50; break; }
+    case 'teapot': {
+      const b = mesh(S(15, 18, 14), body, 0, 22, 0); b.scale.set(1, 0.85, 1);
+      mesh(C(9, 11, 3, 18), deep, 0, 33.5, 0); mesh(S(8, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), body, 0, 34, 0); mesh(S(2.8, 8, 6), gold, 0, 42.5, 0);
+      const sp = mesh(C(2.2, 3.8, 16, 10), body, 15, 26, 0); sp.rotation.z = -0.9;
+      const h = mesh(new THREE.TorusGeometry(6.5, 2, 8, 16, Math.PI * 1.3), deep, -15, 23, 0); h.rotation.z = Math.PI * 0.35;
+      mesh(C(15.2, 15.2, 3, 18), white, 0, 21, 0);
+      eye(-4.8, 27, 12.8); eye(4.8, 27, 12.8);
+      top = 45; break; }
+    case 'robot': {
+      mesh(B(24, 20, 17), body, 0, 17, 0); mesh(B(12, 6, 1), ph(0x22223b), 0, 18, 8.8);
+      for (const [x, cc] of [[-3, 0xff5d8f], [0, 0xffd23f], [3, 0x8ac926]]) mesh(S(1.3, 6, 4), M.basic ? M.basic({ color: cc }) : ph(cc), x, 18, 9.4);
+      mesh(C(3, 3, 4, 10), deep, 0, 29, 0); mesh(B(21, 16, 16), body, 0, 38, 0);
+      mesh(B(16, 8, 1), ph(0x22223b), 0, 39, 8.2);
+      for (const sx of [-1, 1]) { const e = mesh(S(2.2, 8, 6), M.basic ? M.basic({ color: 0x7df9ff }) : ph(0x7df9ff), sx * 4, 39, 8.8); parts.eyes.push(e);
+        const arm = mesh(C(2.4, 2.4, 14, 8), deep, sx * 15, 17, 0); arm.rotation.z = sx * 0.25; mesh(S(3, 8, 6), gold, sx * 16.8, 10, 0); mesh(C(3.2, 3.2, 3, 10), deep, sx * 12, 39, 0).rotation.z = Math.PI / 2; }
+      top = 46; break; }
+    case 'dino': {
+      const b = mesh(S(13, 16, 12), body, 0, 20, -3); b.scale.set(1, 0.95, 1.3);
+      const belly = mesh(S(9, 12, 10), ph(0xfff3c4), 0, 18, 6); belly.scale.set(1, 1.1, 0.7);
+      const neck = mesh(C(6, 8, 14, 12), body, 0, 32, 5); neck.rotation.x = 0.35;
+      const head = mesh(S(9, 14, 10), body, 0, 41, 9); head.scale.set(1, 0.9, 1.2);
+      const tail = mesh(new THREE.ConeGeometry(6.5, 20, 10), body, 0, 15, -21); tail.rotation.x = -1.75;
+      for (let k = 0; k < 5; k++) { const sp = mesh(new THREE.ConeGeometry(2.6, 6, 4), ph(0xffd23f), 0, 32 - k * 4 + (k ? 0 : 6), -4 - k * 4.6 + (k ? 0 : 8)); sp.rotation.x = -0.2 - k * 0.25; }
+      for (const sx of [-1, 1]) { mesh(C(3.5, 3.8, 8, 10), deep, sx * 7, 9, 2); eye(sx * 4.2, 44, 17, 2.1); }
+      const nos = mesh(S(1, 6, 4), black, 2, 41, 19.5); mesh(S(1, 6, 4), black, -2, 41, 19.5);
+      top = 50; break; }
+    case 'crown': {
+      const cush = mesh(S(16, 18, 12), body, 0, 13, 0); cush.scale.set(1, 0.42, 1);
+      for (const [x, z] of [[-13, -13], [13, -13], [-13, 13], [13, 13]]) mesh(S(2.4, 8, 6), gold, x * 0.9, 11, z * 0.9);
+      mesh(C(13, 12, 14, 24, true), M.mat({ color: 0xffd23f, shininess: 90, specular: 0xffffff, side: THREE.DoubleSide }), 0, 26, 0);
+      for (let k = 0; k < 6; k++) { const a = k / 6 * Math.PI * 2; mesh(new THREE.ConeGeometry(3.6, 11, 4), gold, Math.cos(a) * 12.5, 38, Math.sin(a) * 12.5); mesh(S(1.8, 6, 4), white, Math.cos(a) * 12.5, 44, Math.sin(a) * 12.5);
+        mesh(S(2.3, 8, 6), ph(k % 2 ? 0x4cc9f0 : 0xe63946, { emissive: k % 2 ? 0x0b3954 : 0x5a0b12 }), Math.cos(a) * 13.2, 26, Math.sin(a) * 13.2); }
+      mesh(C(13.6, 13.6, 2.4, 24), body, 0, 20, 0);
+      top = 44; break; }
+  }
+  // hats sit on top of the token
+  const hy = top, hat = c.hat;
+  if (hat === 'party') { mesh(new THREE.ConeGeometry(6.5, 15, 16), ph(0xff5dc8), 0, hy + 7.5, 0); mesh(S(2.6, 8, 6), ph(0xffd23f), 0, hy + 15.5, 0); }
+  if (hat === 'cap') { mesh(S(8, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), ph(0x3a86ff), 0, hy, 0); const br = mesh(C(6, 6, 1.4, 14, false), ph(0x1d4e89), 0, hy + 0.7, 7); br.scale.set(1, 1, 0.7); }
+  if (hat === 'flower') { for (let k = 0; k < 5; k++) { const a = k * 1.256; mesh(S(2.6, 8, 6), ph(0xff8fd8), 5 + Math.cos(a) * 3.4, hy + 1 + Math.sin(a) * 3.4, 5); } mesh(S(2.2, 8, 6), ph(0xffd23f), 5, hy + 1, 5.6); }
+  if (hat === 'antenna') { mesh(C(0.8, 0.8, 12, 6), black, 0, hy + 6, 0); mesh(S(3, 10, 8), M.basic ? M.basic({ color: 0xff4d4d }) : red, 0, hy + 13, 0); }
+  if (hat === 'top') { mesh(C(10, 10, 1.6, 20), black, 0, hy + 0.8, 0); mesh(C(6.5, 6.5, 12, 20), black, 0, hy + 7, 0); mesh(C(6.7, 6.7, 2.6, 20), red, 0, hy + 3, 0); }
+  if (hat === 'horns') { for (const sx of [-1, 1]) { const h = mesh(new THREE.ConeGeometry(2.6, 10, 8), red, sx * 6, hy + 2, 0); h.rotation.z = -sx * 0.5; } }
+  if (hat === 'crown') { mesh(C(6, 5.5, 5, 12, true), M.mat({ color: 0xffc300, side: THREE.DoubleSide, shininess: 90, specular: 0xffffff }), 0, hy + 2.5, 0); for (let k = 0; k < 5; k++) { const a = k / 5 * Math.PI * 2; mesh(new THREE.ConeGeometry(1.6, 4, 4), gold, Math.cos(a) * 5.8, hy + 6.5, Math.sin(a) * 5.8); } }
+  if (hat === 'halo') { const h = mesh(new THREE.TorusGeometry(8, 1.4, 8, 24), M.basic ? M.basic({ color: 0xffe066 }) : gold, 0, hy + 8, 0); h.rotation.x = Math.PI / 2; parts.spin.push(h); }
+  g.userData = parts; return g;
+}
+/* Render a token to a small 2D canvas, for menus, cards and minigames. Cached by look. */
+const TOKEN_SNAP = {};
+function tokenSnapshot(c, scale = 1) {
+  const key = c.shape + '|' + c.color + '|' + c.hat + '|' + scale;
+  if (TOKEN_SNAP[key]) return TOKEN_SNAP[key];
+  try {
+    const R = V3.renderer, SS = 4, w = 48 * scale, h = 82 * scale, rw = 48 * SS, rh = 82 * SS;
+    const trash = [], M = { mat: o => { const m = new THREE.MeshPhongMaterial(o); trash.push(m); return m; }, basic: o => { const m = new THREE.MeshBasicMaterial(o); trash.push(m); return m; }, geo: g => { trash.push(g); return g; } };
+    const sc = new THREE.Scene(); sc.add(new THREE.HemisphereLight(0xffffff, 0x8a7a5a, 0.8)); const dl = new THREE.DirectionalLight(0xffffff, 0.75); dl.position.set(-0.5, 1, 0.8); sc.add(dl);
+    const tok = buildToken(c, M); tok.rotation.y = -0.35; sc.add(tok);
+    const cam = new THREE.OrthographicCamera(-25, 25, 68, -17, -200, 200); cam.position.set(0, 0, 0); cam.rotation.x = -0.28; cam.position.set(0, 0, 0);
+    const rt = new THREE.WebGLRenderTarget(rw, rh);
+    const prevClear = R.getClearAlpha(); R.setRenderTarget(rt); R.setClearColor(0x000000, 0); R.clear(); R.render(sc, cam); R.setRenderTarget(null); R.setClearAlpha(prevClear);
+    const px = new Uint8Array(rw * rh * 4); R.readRenderTargetPixels(rt, 0, 0, rw, rh, px); rt.dispose(); trash.forEach(t => t.dispose());
+    const big = document.createElement('canvas'); big.width = rw; big.height = rh; const bx = big.getContext('2d'), id = bx.createImageData(rw, rh);
+    for (let y = 0; y < rh; y++) id.data.set(px.subarray((rh - 1 - y) * rw * 4, (rh - y) * rw * 4), y * rw * 4);
+    bx.putImageData(id, 0, 0);
+    const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const cx = cv.getContext('2d');
+    cx.fillStyle = 'rgba(0,0,0,0.22)'; cx.beginPath(); cx.ellipse(w / 2, h * 0.79, w * 0.4, h * 0.05, 0, 0, Math.PI * 2); cx.fill();
+    cx.imageSmoothingQuality = 'high'; cx.drawImage(big, 0, 0, w, h);
+    return TOKEN_SNAP[key] = cv;
+  } catch (e) { console.warn('token snapshot failed', e); return null; }
+}
+
 class View3D {
   constructor(scene) {
     this.s = scene; this.T = MAPS[G.mapId]; this.disposables = []; this.anim = [];
@@ -694,13 +817,34 @@ class View3D {
   }
   /* ---- pieces and chest ---- */
   buildPieces() {
+    const M = { mat: o => { const m = new THREE.MeshPhongMaterial(Object.assign({ transparent: true }, o)); this.disposables.push(m); return m; }, basic: o => this.basic(Object.assign({ transparent: true }, o)), geo: g => this.geo(g) };
     this.pieces = this.s.pieces.map((pc, i) => {
-      const src = this.s.textures.get('pip' + i).getSourceImage();
-      const tex = this.texFromCanvas(src);
-      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true })); this.disposables.push(sp.material);
-      sp.center.set(0.5, 0.12); this.add(sp);
-      const sh = this.shadow(0, 0, 18); return { sp, sh };
+      const tok = buildToken(G.cos[i] || BOT_COS[i], M), holder = new THREE.Group(); holder.add(tok); this.add(holder);
+      const mats = []; tok.traverse(o => { if (o.material && !mats.includes(o.material)) mats.push(o.material); });
+      const sh = this.shadow(0, 0, 22);
+      return { holder, tok, mats, sh, yaw: 0, lx: pc.x, ly: pc.y, phase: i * 1.7, tinted: false, alpha: 1 };
     });
+  }
+  /* Tokens bob while idle, turn to face where they hop, lean into the jump and squash on landing. */
+  movePieces(t, dt) {
+    this.s.pieces.forEach((pc, i) => { const P = this.pieces[i], { holder, tok, sh } = P, K = 1.5, h = pc.h || 0;
+      const dx = pc.x - P.lx, dy = pc.y - P.ly, sp = Math.hypot(dx, dy) / Math.max(dt, 0.001); P.lx = pc.x; P.ly = pc.y;
+      const moving = sp > 30 || h > 0.5;
+      if (sp > 30) P.want = Math.atan2(dx, dy); else if (!moving && (P.still = (P.still || 0) + dt) > 0.6) P.want = 0;
+      if (moving) P.still = 0;
+      let d = (P.want || 0) - P.yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); P.yaw += d * Math.min(1, dt * 10);
+      const idle = moving ? 0 : 1, bob = idle * (Math.sin(t * 2.6 + P.phase) * 1.6 + 1.6), sway = idle * Math.sin(t * 1.9 + P.phase) * 0.07;
+      holder.position.set(pc.x, 1 + h + bob, pc.y);
+      holder.rotation.set(0, P.yaw + sway, -pc.angle * Math.PI / 180);
+      tok.rotation.x = Math.min(0.35, h / 90) * (sp > 30 ? 1 : 0);
+      holder.scale.set(pc.scaleX * K, pc.scaleY * K, pc.scaleX * K);
+      holder.visible = pc.visible && pc.scaleX > 0.02;
+      const tint = pc.isTinted ? pc.tintTopLeft : 0;
+      if (tint !== P.tinted || pc.alpha !== P.alpha) { P.tinted = tint; P.alpha = pc.alpha; P.mats.forEach(m => { m.opacity = pc.alpha; if (m.emissive) { if (m.userData.e0 === undefined) m.userData.e0 = m.emissive.getHex(); m.emissive.setHex(tint ? new THREE.Color(tint).multiplyScalar(0.55).getHex() : m.userData.e0); } }); }
+      const u = tok.userData; if (u.flame) { u.flame.visible = moving; u.flame.scale.y = 0.8 + Math.random() * 0.6; }
+      u.spin.forEach(s => s.rotation.z = t * 2);
+      const blink = (t + P.phase) % 3.2 < 0.12; u.eyes.forEach(e => e.scale.y = blink ? 0.15 : 1);
+      sh.position.set(pc.x, 0.8, pc.y + 2); const ss = 22 * Math.max(0.2, pc.scaleX) * (1 - Math.min(0.5, h / 80)); sh.scale.set(ss, ss * 0.75, 1); });
   }
   buildChest() {
     const g = new THREE.Group(); this.add(g);
@@ -744,10 +888,8 @@ class View3D {
   update() {
     const t = performance.now() / 1000;
     this.syncCamera();
-    this.s.pieces.forEach((pc, i) => { const { sp, sh } = this.pieces[i], K = 1.35;
-      sp.position.set(pc.x, 2 + (pc.h || 0), pc.y); sp.scale.set(48 * pc.scaleX * K, 82 * pc.scaleY * K, 1);
-      sp.material.rotation = -pc.angle * Math.PI / 180; sp.material.opacity = pc.alpha; sp.material.color.setHex(pc.isTinted ? pc.tintTopLeft : 0xffffff); sp.visible = pc.visible && pc.scaleX > 0.02;
-      sh.position.set(pc.x, 0.8, pc.y + 4); const ss = 18 * Math.max(0.2, pc.scaleX) * (1 - Math.min(0.5, (pc.h || 0) / 80)); sh.scale.set(ss, ss * 0.7, 1); });
+    const dt = Math.min(0.1, t - (this.lastT || t)); this.lastT = t;
+    this.movePieces(t, dt);
     const co = this.s.chestObj; this.chest.position.set(co.x, 0, co.y + 34); this.chest.rotation.z = co.angle * Math.PI / 180; this.chestShadow.position.set(co.x, 0.7, co.y + 36);
     for (const f of this.anim) f(t);
     if (this.stars) this.stars.rotation.y = t * 0.005;
@@ -1108,14 +1250,14 @@ class Locker extends Phaser.Scene {
     const g = this.add.graphics();
     g.fillStyle(0x3d405b).fillRoundedRect(40, 30, 300, 540, 28); g.fillStyle(0xf4d58d).fillRoundedRect(360, 30, 560, 540, 28);
     txt(this, 190, 70, 'Your look', 30, '#f4d58d', { fontStyle: '800' });
-    this.preview = this.add.image(190, 280, 'pip0');
-    this.tweens.add({ targets: this.preview, y: 268, duration: 700, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+    this.preview = this.add.image(190, 270, 'pipBig');
+    this.tweens.add({ targets: this.preview, y: 258, duration: 700, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
     this.tix = txt(this, 190, 440, '', 26, '#ffd23f');
     txt(this, 190, 478, 'Earn tickets by finishing parties.', 16, '#f6efe1', { wordWrap: { width: 260 }, align: 'center' });
     button(this, 190, 530, 'Done', () => this.scene.start('Title'), 200, 0x2a9d8f);
     this.input.keyboard.on('keydown-ESC', () => this.scene.start('Title'));
-    this.tab = 'hat';
-    this.tabs = [['hat', 'Hats'], ['color', 'Colors'], ['shape', 'Shapes']].map(([k, l], i) => button(this, 470 + i * 170, 80, l, () => { this.tab = k; this.draw(); }, 150, 0x6c757d));
+    this.tab = 'shape';
+    this.tabs = [['shape', 'Tokens'], ['color', 'Colors'], ['hat', 'Hats']].map(([k, l], i) => button(this, 470 + i * 170, 80, l, () => { this.tab = k; this.draw(); }, 150, 0x6c757d));
     this.note = txt(this, 640, 545, '', 18, '#3d405b');
     this.grid = this.add.container(0, 0);
     this.draw();
@@ -1128,17 +1270,17 @@ class Locker extends Phaser.Scene {
   }
   draw() {
     const d = Profile.data;
-    makeCharTex(this, 'pip0', d.eq); this.preview.setTexture('pip0').setScale(3);
+    makeCharTex(this, 'pipBig', d.eq, 3); this.preview.setTexture('pipBig').setScale(1);
     this.tix.setText(`Tickets: ${d.tickets}`);
-    this.tabs.forEach((b, i) => b.setAlpha(['hat', 'color', 'shape'][i] === this.tab ? 1 : 0.6));
+    this.tabs.forEach((b, i) => b.setAlpha(['shape', 'color', 'hat'][i] === this.tab ? 1 : 0.6));
     this.grid.removeAll(true);
     this.options().forEach((o, i) => {
       const x = 450 + (i % 4) * 128, y = 170 + Math.floor(i / 4) * 128, key = 'opt' + i;
-      makeCharTex(this, key, o.cos);
+      makeCharTex(this, key, o.cos, 2);
       const cell = this.add.container(x, y);
       const bg = this.add.graphics(); bg.fillStyle(o.on ? 0xffffff : 0xe9c46a).fillRoundedRect(-58, -58, 116, 116, 18);
       if (o.on) bg.lineStyle(4, 0xff6b4a).strokeRoundedRect(-58, -58, 116, 116, 18);
-      const img = this.add.image(0, -10, key).setScale(1.1);
+      const img = this.add.image(0, -8, key).setScale(0.55);
       const lab = txt(this, 0, 34, o.label, 16, '#12355b');
       const tag = txt(this, 0, -48, o.on ? 'Wearing' : o.owned ? '' : `${o.price} tickets`, 14, o.on ? '#ff6b4a' : '#3d405b');
       cell.add([bg, img, lab, tag]).setSize(116, 116).setInteractive({ useHandCursor: true });
