@@ -75,6 +75,21 @@ const COLORS = [0xff6b4a, 0x4cc9f0, 0x8ac926, 0xffca3a];
 const NAMES = ['You', 'Bolt', 'Mochi', 'Rex'];
 const PAYOUT = [10, 5, 2, 0];
 const STAR_COST = 20;
+/* Round events: one twist per round keeps every round feeling different (see DESIGN.md). */
+const EVENTS = {
+  shower: { name: 'Coin Shower', desc: 'Blue spaces pay double this round!', col: '#4cc9f0' },
+  sale: { name: 'Star Sale', desc: 'Stars cost only 12 coins this round!', col: '#ffd23f' },
+  gifts: { name: 'Gift Drop', desc: 'Everyone gets a free item!', col: '#c9b8ff' },
+  turbo: { name: 'Turbo Dice', desc: 'Everyone rolls two dice this round!', col: '#ff8fab' },
+  robin: { name: 'Robin Hood', desc: 'The richest player gives 6 coins to the poorest!', col: '#8ac926' },
+  hop: { name: 'Chest Hop', desc: 'The star chest jumps to a new spot!', col: '#ffca3a' },
+  duels: { name: 'Showdown Fever', desc: 'Showdowns pay double this round!', col: '#ff6b4a' }
+};
+const EVENT_KEYS = Object.keys(EVENTS);
+const starCost = () => G.ev === 'sale' ? 12 : STAR_COST;
+const spaceMult = () => G.round >= G.maxRounds ? 2 : 1;
+/* Per-match stats, used for the party awards on the end screen and for daily quests. */
+const newStats = () => [0, 1, 2, 3].map(() => ({ calls: 0, callTries: 0, duels: 0, mg: 0, items: 0, got: 0 }));
 const G = { players: [], round: 1, maxRounds: 6, spaces: [], star: 0, lastGame: null, me: 0, online: false, rng: Math.random, mg: 0, dn: {}, bots: [false, true, true, true] };
 const cleanNick = s => String(s || '').replace(/[^A-Za-z0-9 _.-]/g, '').trim().slice(0, 12);
 const SITE = !!(window.PIP_SUPABASE && window.PIP_SUPABASE.url && window.PIP_SUPABASE.key);
@@ -171,7 +186,11 @@ const Profile = {
     return { tickets: Number.isFinite(d.tickets) ? Math.max(0, Math.floor(d.tickets)) : base.tickets,
       colors: Array.isArray(d.colors) ? d.colors.filter(c => PALETTE.some(p => p[0] === c)) : base.colors,
       hats: Array.isArray(d.hats) ? d.hats.filter(h => HATS[h]) : base.hats, eq: cleanCos(d.eq || base.eq), nick: cleanNick(d.nick),
-      games: Number.isFinite(d.games) ? d.games : 0, wins: Number.isFinite(d.wins) ? d.wins : 0 };
+      games: Number.isFinite(d.games) ? d.games : 0, wins: Number.isFinite(d.wins) ? d.wins : 0,
+      xp: Number.isFinite(d.xp) ? Math.max(0, Math.floor(d.xp)) : 0,
+      quests: d.quests && typeof d.quests.day === 'string' && Array.isArray(d.quests.list) ? { day: d.quests.day, list: d.quests.list.filter(q => q && QUESTS[q.id]).map(q => ({ id: q.id, n: Number.isFinite(q.n) ? q.n : 0, done: !!q.done })) } : null,
+      streak: d.streak && typeof d.streak.day === 'string' && Number.isFinite(d.streak.n) ? { day: d.streak.day, n: d.streak.n } : null,
+      seen: Number.isFinite(d.seen) ? d.seen : 0 };
   },
   load() {
     try { this.data = this.fix(JSON.parse(localStorage.getItem(this.key))); } catch (e) { this.data = this.defaults(); }
@@ -196,6 +215,51 @@ const Profile = {
     if (this.ref) { const body = JSON.parse(JSON.stringify(this.data)); this.chain = this.chain.then(() => this.ref.set(body)).catch(() => {}); }
   },
   cos() { return { ...this.data.eq }; }
+};
+
+/* ---------------- Progress: daily quests, play streak and player level ----------------
+   These are the "come back tomorrow" hooks. Everything is stored in the profile, so a future
+   accounts/friends system can read the same fields (level, streak, wins) for profiles and matchmaking. */
+const QUESTS = {
+  play: { text: 'Finish a party', goal: 1, tix: 20 },
+  stars: { text: 'Grab 2 stars', goal: 2, tix: 25 },
+  mg: { text: 'Win 2 minigames', goal: 2, tix: 25 },
+  calls: { text: 'Call 3 rolls right', goal: 3, tix: 20 },
+  duel: { text: 'Win a Showdown', goal: 1, tix: 20 },
+  items: { text: 'Use 3 items', goal: 3, tix: 15 },
+  coins: { text: 'Earn 60 coins', goal: 60, tix: 20 },
+  online: { text: 'Play an online match', goal: 1, tix: 30 }
+};
+const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const Progress = {
+  /* Level n needs 100 + 50*(n-1) xp to reach the next one. */
+  level(xp = Profile.data.xp) { let lv = 1, need = 100; while (xp >= need) { xp -= need; lv++; need = 100 + 50 * (lv - 1); } return { lv, into: xp, need }; },
+  /* Three quests a day, picked from the date so everyone gets the same set. */
+  daily() {
+    const d = Profile.data, day = today();
+    if (!d.quests || d.quests.day !== day) {
+      let h = 0; for (const ch of day) h = (h * 31 + ch.charCodeAt(0)) | 0;
+      const pick = shuffle(Object.keys(QUESTS).filter(k => k !== 'play'), mulberry(h)).slice(0, 2);
+      d.quests = { day, list: ['play', ...pick].map(id => ({ id, n: 0, done: false })) }; Profile.saveLocal();
+    }
+    return d.quests.list;
+  },
+  /* Count progress during a match; rewards are handed out at the end screen. */
+  bump(id, n = 1) { const q = this.daily().find(q => q.id === id); if (!q || q.done) return; q.n = Math.min(QUESTS[id].goal, q.n + n); },
+  /* Called once per finished match. Returns what was earned so the end screen can show it. */
+  finishMatch(place, myStats, stars) {
+    const d = Profile.data, out = { quests: [], streak: 0, xp: 0, levels: 0 };
+    this.bump('play'); if (G.online) this.bump('online');
+    for (const q of this.daily()) if (!q.done && q.n >= QUESTS[q.id].goal) { q.done = true; d.tickets += QUESTS[q.id].tix; out.quests.push(q.id); }
+    // Daily streak: the first finished party each day keeps it going, missing a day resets it.
+    const day = today(), y = new Date(); y.setDate(y.getDate() - 1);
+    const yday = y.getFullYear() + '-' + String(y.getMonth() + 1).padStart(2, '0') + '-' + String(y.getDate()).padStart(2, '0');
+    if (!d.streak || d.streak.day !== day) { d.streak = { day, n: d.streak && d.streak.day === yday ? d.streak.n + 1 : 1 }; out.streak = Math.min(7, d.streak.n) * 5; d.tickets += out.streak; }
+    const before = this.level().lv;
+    out.xp = 40 + [40, 25, 15, 5][place] + stars * 10 + myStats.mg * 5 + myStats.calls * 2 + myStats.duels * 5 + (G.online ? 15 : 0);
+    d.xp += out.xp; out.levels = this.level().lv - before; d.tickets += out.levels * 25;
+    return out;
+  }
 };
 Profile.load();
 Profile.syncDb();
@@ -340,15 +404,15 @@ const ITEM_KEYS = Object.keys(ITEMS);
 const MAX_ITEMS = 3;
 let WORLD_W = 2000, WORLD_H = 1400;
 const OFF = [[-13, -12], [13, -12], [-13, 12], [13, 12]];
-const SPACE_COL = { blue: 0x3a86ff, red: 0xe63946, lucky: 0x2ec4b6, item: 0x9b5de5, shop: 0xff9f1c, start: 0xffffff, gold: 0xffc300, toll: 0x8b5a2b, shrine: 0xff8fab, warp: 0x00b4d8, boost: 0xff006e, spike: 0x7b1e2b, heal: 0xff5d8f };
+const SPACE_COL = { duel: 0xff4500, blue: 0x3a86ff, red: 0xe63946, lucky: 0x2ec4b6, item: 0x9b5de5, shop: 0xff9f1c, start: 0xffffff, gold: 0xffc300, toll: 0x8b5a2b, shrine: 0xff8fab, warp: 0x00b4d8, boost: 0xff006e, spike: 0x7b1e2b, heal: 0xff5d8f };
 const TOLL = 5;
 const itemPool = () => ITEM_KEYS.filter(k => !ITEMS[k].brawl || G.mode === 'brawl');
 const randItem = () => { const pool = itemPool(); return pool[Math.floor(R() * pool.length)]; };
 const MAX_HP = 20;
 
 /* ---------------- Maps: each theme has its own layout, look and special space ---------------- */
-const SPACE_LABEL = { blue: '+3', red: '-3', lucky: '?', item: '!', shop: 'Shop', start: 'GO', gold: '+10', toll: 'Toll', shrine: 'Bell', warp: 'Warp', boost: '>>', spike: 'Ouch', heal: '+HP' };
-const NO_CHEST = ['shop', 'start', 'toll', 'gold', 'warp', 'boost', 'shrine', 'heal'];
+const SPACE_LABEL = { duel: 'VS', blue: '+3', red: '-3', lucky: '?', item: '!', shop: 'Shop', start: 'GO', gold: '+10', toll: 'Toll', shrine: 'Bell', warp: 'Warp', boost: '>>', spike: 'Ouch', heal: '+HP' };
+const NO_CHEST = ['duel', 'shop', 'start', 'toll', 'gold', 'warp', 'boost', 'shrine', 'heal'];
 const MAPS = {
   island: {
     name: 'Pip Island', blurb: 'Toll bridge, forest crossroads and a lighthouse pier', size: [2000, 1400], bg: '#1d6fa5', sea: 0x1d6fa5, fog: 0xa8dcff,
@@ -976,13 +1040,15 @@ function placeChest(far) {
 
 function newGame(rounds, mapId = 'island', mode = 'party') {
   G.mode = mode === 'brawl' ? 'brawl' : 'party'; G.mines = {};
-  G.round = 1; G.maxRounds = rounds; G.lastGame = null; G.traps = {}; G.goo = {}; G.dn = {}; G.mg = 0;
+  G.round = 1; G.maxRounds = rounds; G.lastGame = null; G.ev = null; G.lastEv = null; G.stats = newStats(); G.fast = G.online || G.pace !== 'normal'; G.traps = {}; G.goo = {}; G.dn = {}; G.mg = 0;
   G.mapId = MAP_KEYS.includes(mapId) ? mapId : 'island';
   [WORLD_W, WORLD_H] = MAPS[G.mapId].size;
   G.map = buildMap(G.mapId);
   G.players = NAMES.map((n, i) => ({ i, name: n, color: COLORS[i], coins: 10, stars: 0, pos: 0, bot: G.bots[i], items: [], hp: MAX_HP, kos: 0 }));
   // Brawl: red spaces become spikes, and some blue spaces become heal spaces
   if (G.mode === 'brawl') { let b = 0; for (const n of G.map) { if (n.type === 'red') n.type = 'spike'; else if (n.type === 'blue' && !n.junction && ++b % 6 === 0) n.type = 'heal'; } }
+  // Showdown spaces: a few blue spaces become head-to-head quick-draw duels (same on every player's copy, no randomness).
+  { let b = 0; for (const n of G.map) if (n.type === 'blue' && !n.junction && ++b % 7 === 3) n.type = 'duel'; }
   placeChest(0);
 }
 
@@ -1109,7 +1175,7 @@ const Net = {
     const qs = this.queued(), me = this.self();
     if (!qs.length || qs[0].peer !== me || this.made) return;
     if (qs.length >= 4 || (qs.length >= 2 && (Date.now() - this.qt > 10000 || qs.some(p => p.presence.q.go)))) {
-      this.made = { id: Math.random().toString(36).slice(2, 9), members: qs.slice(0, 4).map(p => p.peer), seed: Math.floor(Math.random() * 2 ** 31), rounds: 6, map: MAP_KEYS[Math.floor(Math.random() * MAP_KEYS.length)] };
+      this.made = { id: Math.random().toString(36).slice(2, 9), members: qs.slice(0, 4).map(p => p.peer), seed: Math.floor(Math.random() * 2 ** 31), rounds: 5, map: MAP_KEYS[Math.floor(Math.random() * MAP_KEYS.length)] };
       this.room.presence({ mk: this.made }).catch(() => {});
     }
   },
@@ -1123,7 +1189,7 @@ const Net = {
     return null;
   },
   async joinMatch(m) {
-    this.match = m; this.seat = m.members.indexOf(this.self()); this.acts = []; this.gone = {}; this.absentSince = {}; this.lastA = {}; this.start = null;
+    this.match = m; this.seat = m.members.indexOf(this.self()); Emotes.seen = {}; this.acts = []; this.gone = {}; this.absentSince = {}; this.lastA = {}; this.start = null;
     this.room.presence({ q: null }).catch(() => {});
     if (this.seat !== 0) this.room.presence({ mk: null }).catch(() => {});
     else setTimeout(() => this.room && this.room.presence({ mk: null }).catch(() => {}), 6000);
@@ -1287,6 +1353,7 @@ class Title extends Phaser.Scene {
       return { im, sh, x, y };
     });
     this.time.addEvent({ delay: 2200, loop: true, callback: () => this.hopTok(Math.floor(Math.random() * 4)) });
+    this.questCard();
     // ---- setup panel ----
     const P = this.add.container(W + 380, 0); this.tweens.add({ targets: P, x: 0, duration: 650, delay: 250, ease: 'Back.out' });
     const pg = this.add.graphics();
@@ -1303,9 +1370,13 @@ class Title extends Phaser.Scene {
     const showMode = () => { modeChips.forEach((c, i) => c.set(['party', 'brawl'][i] === this.mode)); modeTip.setText(this.mode === 'brawl' ? 'Health, attack items and knockouts!' : 'The classic race for stars and coins.'); };
     showMode();
     // rounds
-    this.rounds = G.pickRounds || 6; label(224, 'ROUNDS');
-    const rc = [3, 6, 10].map((n, i) => this.chip(P, 656 + i * 104, 252, String(n), 92, 0x2a9d8f, () => { this.rounds = G.pickRounds = n; showR(); }));
-    const showR = () => rc.forEach((c, i) => c.set([3, 6, 10][i] === this.rounds)); showR();
+    this.rounds = G.pickRounds || 5; label(224, 'ROUNDS');
+    const RN = [3, 5, 8], rc = RN.map((n, i) => this.chip(P, 646 + i * 70, 252, String(n), 62, 0x2a9d8f, () => { this.rounds = G.pickRounds = n; showR(); }));
+    const showR = () => rc.forEach((c, i) => c.set(RN[i] === this.rounds)); showR();
+    // Pace: fast speeds up the other players' turns (online matches always use it).
+    P.add(txt(this, 866, 224, 'PACE', 17, '#6c584c', { fontStyle: '800' }));
+    const pc = this.chip(P, 866, 252, '', 118, 0xff9f1c, () => { G.pace = G.pace === 'normal' ? 'fast' : 'normal'; showPace(); });
+    const showPace = () => { pc.set(G.pace !== 'normal'); pc.list[1].setText(G.pace !== 'normal' ? 'Fast ⚡' : 'Normal'); }; showPace();
     // map
     const mopts = [...MAP_KEYS, 'random'], mlabel = { island: 'Island', sakura: 'Sakura', desert: 'Desert', speedway: 'Speedway', random: 'Random' };
     const mcol = { island: 0x2ec4b6, sakura: 0xff5dc8, desert: 0xf4a261, speedway: 0x7b2cbf, random: 0x5c6b8a };
@@ -1335,6 +1406,21 @@ class Title extends Phaser.Scene {
       const n = txt(this, W / 2, 30, data.note, 20, '#12355b', { backgroundColor: '#ffd23f', padding: { x: 14, y: 6 } }).setDepth(50);
       this.tweens.add({ targets: n, alpha: 0, delay: 5000, duration: 600, onComplete: () => n.destroy() });
     }
+  }
+  /* Level, streak and today's quests, front and centre so there is always a next goal. */
+  questCard() {
+    const c = this.add.container(300, 286), g = this.add.graphics(), L = Progress.level(), d = Profile.data, qs = Progress.daily();
+    g.fillStyle(0x0b2240, 0.72).fillRoundedRect(-215, -68, 430, 142, 20); g.lineStyle(3, 0xffd23f, 0.8).strokeRoundedRect(-215, -68, 430, 142, 20);
+    const lv = txt(this, -196, -48, `Level ${L.lv}`, 22, '#ffd23f', { fontStyle: '800' }).setOrigin(0, 0.5);
+    g.fillStyle(0x000000, 0.4).fillRoundedRect(-90, -55, 170, 14, 7); g.fillStyle(0x4cc9f0).fillRoundedRect(-90, -55, Math.max(14, 170 * L.into / L.need), 14, 7);
+    const xp = txt(this, -5, -48, `${L.into}/${L.need} xp`, 12, '#ffffff', { fontStyle: '800' });
+    const live = d.streak && (d.streak.day === today() || (() => { const y = new Date(); y.setDate(y.getDate() - 1); return d.streak.day === y.getFullYear() + '-' + String(y.getMonth() + 1).padStart(2, '0') + '-' + String(y.getDate()).padStart(2, '0'); })());
+    const st = txt(this, 198, -48, live ? `🔥 ${d.streak.n}-day streak` : '🔥 Start a streak', 16, '#ff9f1c', { fontStyle: '800' }).setOrigin(1, 0.5);
+    c.add([g, lv, xp, st, txt(this, -196, -20, "TODAY'S QUESTS", 13, '#c9b8ff', { fontStyle: '800' }).setOrigin(0, 0.5)]);
+    qs.forEach((q, i) => { const Q = QUESTS[q.id], y = 4 + i * 23;
+      c.add(txt(this, -196, y, (q.done ? '✔ ' : '○ ') + Q.text, 16, q.done ? '#7dffb3' : '#f6efe1', { fontStyle: '700' }).setOrigin(0, 0.5));
+      c.add(txt(this, 198, y, q.done ? 'Done' : `${Math.min(q.n, Q.goal)}/${Q.goal}  ·  ${Q.tix} 🎟`, 15, q.done ? '#7dffb3' : '#ffd23f', { fontStyle: '800' }).setOrigin(1, 0.5)); });
+    c.setScale(0); this.tweens.add({ targets: c, scale: 1, duration: 450, delay: 1000, ease: 'Back.out' });
   }
   hopTok(i) {
     const t = this.toks && this.toks[i]; if (!t || t.busy) return; t.busy = true; SFX.play('hop', i);
@@ -1463,7 +1549,7 @@ class Queue extends Phaser.Scene {
     if (!this.online || Net.queued().length < 2) return this.leave(true);
     Net.startNow(); this.pressed = true; this.status.setText('Starting the match with everyone here...');
   }
-  leave(bots) { Net.dequeue(); this.joining = false; if (bots) { setLocalSeats(); makeChars(this); newGame(6, MAP_KEYS[Math.floor(Math.random() * MAP_KEYS.length)]); this.scene.start('Board'); } else this.scene.start('Title'); }
+  leave(bots) { Net.dequeue(); this.joining = false; if (bots) { setLocalSeats(); makeChars(this); newGame(G.pickRounds || 5, MAP_KEYS[Math.floor(Math.random() * MAP_KEYS.length)]); this.scene.start('Board'); } else this.scene.start('Title'); }
   tick() {
     if (this.joining) return;
     const qs = Net.queued();
@@ -1650,7 +1736,7 @@ class Board extends Phaser.Scene {
     return c;
   }
   refresh() {
-    this.roundTxt.setText(`Round ${Math.min(G.round, G.maxRounds)} of ${G.maxRounds}`);
+    this.roundTxt.setText(`Round ${Math.min(G.round, G.maxRounds)} of ${G.maxRounds}` + (G.ev ? `  ·  ${EVENTS[G.ev].name}` : G.round >= G.maxRounds ? '  ·  Final Frenzy' : ''));
     G.players.forEach((p, k) => { const c = this.cards[k]; c.info.setText(G.mode === 'brawl' ? `★ ${p.stars}  ● ${p.coins}  ♥ ${p.hp}` : `★ ${p.stars}    ● ${p.coins}`);
       if (c.hp) { const f = p.hp / MAX_HP; c.hp.clear(); c.hp.fillStyle(0x000000, 0.5).fillRoundedRect(-100, 33, 200, 8, 4);
         if (f > 0) c.hp.fillStyle(f > 0.5 ? 0x52d273 : f > 0.25 ? 0xffd23f : 0xff4d6d).fillRoundedRect(-100, 33, 200 * f, 8, 4); }
@@ -1719,7 +1805,7 @@ class Board extends Phaser.Scene {
     while (q.length) { const id = q.shift(); if (d[id] >= n) continue; for (const m of [...G.map[id].next, ...G.map[id].prev]) if (d[m] == null) { d[m] = d[id] + 1; q.push(m); } }
     return G.players.filter(r => r !== p && d[r.pos] != null);
   }
-  addCoins(p, n) { if (!n) return; p.coins += n; SFX.play('coin'); this.float(p, '+' + n, '#ffd23f'); this.coinFx(p, true); this.refresh(); this.bumpCard(p); }
+  addCoins(p, n) { if (!n) return; p.coins += n; G.stats[p.i].got += n; if (you(p)) Progress.bump('coins', n); SFX.play('coin'); this.float(p, '+' + n, '#ffd23f'); this.coinFx(p, true); this.refresh(); this.bumpCard(p); }
   coinFx(p, gain) {
     const pc = this.pieces[p.i];
     FX.burst(this, pc.x, pc.y - 10, gain ? { tex: 'coin', count: 8, speed: { min: 140, max: 260 }, angle: { min: 230, max: 310 }, life: 800, gravity: 700, tint: 0xffffff, scale: { start: 0.9, end: 0.5 } }
@@ -1753,13 +1839,13 @@ class Board extends Phaser.Scene {
     const w = defs.length > 3 ? 150 : 200, gap = w + 14, x0 = W / 2 - (defs.length - 1) * gap / 2;
     return defs.map((d, k) => this.U(button(this, x0 + k * gap, y, d.label, d.cb, w, d.fill || 0xff6b4a)));
   }
-  /* Online, a choice picks itself after 25s so one idle player can't hold up the match. */
+  /* Online, a choice picks itself after 15s so one idle player can't hold up the match. */
   autoPick(onTimeout) {
     if (!G.online) return () => {};
-    const end = Date.now() + 25000;
+    const end = Date.now() + 15000;
     const t = this.U(txt(this, W / 2, 400, '', 18, '#f6efe1', { backgroundColor: '#0b2240cc', padding: { x: 10, y: 3 } }).setDepth(6).setVisible(false));
     const ev = this.time.addEvent({ delay: 250, loop: true, callback: () => { const left = Math.ceil((end - Date.now()) / 1000);
-      t.setText(`Auto-picking in ${left}s`).setVisible(left <= 10); if (left <= 0) onTimeout(); } });
+      t.setText(`Auto-picking in ${left}s`).setVisible(left <= 8); if (left <= 0) onTimeout(); } });
     return () => { ev.remove(); t.destroy(); };
   }
   pickFrom(defs, y, auto = defs[0].value) {
@@ -1874,12 +1960,13 @@ class Board extends Phaser.Scene {
     });
   }
   async offerStar(p) {
-    if (p.coins < STAR_COST) { this.say(`${p.name} ${you(p) ? 'reach' : 'reaches'} the star chest but ${you(p) ? 'need' : 'needs'} ${STAR_COST} coins.`); await wait(this, 1000); return; }
+    const cost = starCost();
+    if (p.coins < cost) { this.say(`${p.name} ${you(p) ? 'reach' : 'reaches'} the star chest but ${you(p) ? 'need' : 'needs'} ${cost} coins.`); await wait(this, 1000); return; }
     let buy = true;
-    if (!p.bot) { this.say(you(p) ? `You found the star chest! Open it for ${STAR_COST} coins?` : `${p.name} found the star chest...`);
+    if (!p.bot) { this.say(you(p) ? `You found the star chest! Open it for ${cost} coins?` : `${p.name} found the star chest...`);
       buy = await this.decide(p, () => this.pickFrom([{ label: 'Open it', value: true, key: 'Space' }, { label: 'Skip', value: false, fill: 0x6c757d }]), true, v => typeof v === 'boolean'); }
     if (!buy) return;
-    p.coins -= STAR_COST; p.stars++; this.refresh();
+    p.coins -= cost; p.stars++; this.refresh(); if (you(p)) Progress.bump('stars'); else this.botEmote(['😱', '😤'], 0.6);
     this.float(p, '+1 ★', '#ffd23f'); this.bumpCard(p);
     this.say(`${p.name} ${you(p) ? 'grab' : 'grabs'} a star!`);
     this.cameras.main.flash(300, 255, 230, 120); this.cameras.main.shake(250, 0.006); SFX.play('star');
@@ -1927,11 +2014,12 @@ class Board extends Phaser.Scene {
       await this.damage(p, 8, owner); await wait(this, 900);
       if (p.pos !== node.id) return;
     }
-    if (node.type === 'blue') this.addCoins(p, 3);
-    else if (node.type === 'red') this.loseCoins(p, 3);
+    if (node.type === 'blue') this.addCoins(p, 3 * spaceMult() * (G.ev === 'shower' ? 2 : 1));
+    else if (node.type === 'red') { this.loseCoins(p, 3 * spaceMult()); this.botEmote(['😂'], 0.3); }
+    else if (node.type === 'duel') await this.showdown(p);
     else if (node.type === 'spike') { this.say(`Ouch! Spikes hit ${p.name}.`); this.cameras.main.shake(200, 0.006); await this.damage(p, 4); await wait(this, 700); }
     else if (node.type === 'heal') { this.heal(p, 6); this.say(`${p.name} ${you(p) ? 'feel' : 'feels'} better. +6 health.`); await wait(this, 800); }
-    else if (node.type === 'gold') { this.say(`Treasure! ${p.name} ${you(p) ? 'dig' : 'digs'} up 10 coins.`); this.addCoins(p, 10); await wait(this, 900); }
+    else if (node.type === 'gold') { this.say(`Treasure! ${p.name} ${you(p) ? 'dig' : 'digs'} up ${10 * spaceMult()} coins.`); this.addCoins(p, 10 * spaceMult()); await wait(this, 900); }
     else if (node.type === 'item') { const k = randItem(); this.say(`${p.name} ${you(p) ? 'find' : 'finds'} a ${ITEMS[k].name}!`); this.giveItem(p, k); await wait(this, 1000); }
     else if (node.type === 'shrine') {
       this.say(`${p.name} ${you(p) ? 'ring' : 'rings'} the shrine bell...`);
@@ -1987,7 +2075,7 @@ class Board extends Phaser.Scene {
     }
   }
   async useItem(p, k) {
-    p.items.splice(p.items.indexOf(k), 1); this.refresh();
+    p.items.splice(p.items.indexOf(k), 1); this.refresh(); G.stats[p.i].items++; if (you(p)) Progress.bump('items');
     this.say(`${p.name} ${you(p) ? 'use' : 'uses'} ${ITEMS[k].name}!`); this.float(p, ITEMS[k].name, '#c9b8ff'); SFX.play('zap');
     await wait(this, 700);
     const rivals = G.players.filter(q => q !== p);
@@ -2097,9 +2185,14 @@ class Board extends Phaser.Scene {
     await wait(this, 520);
     await tw(this, { targets: c, x: W + 300, duration: 300, ease: 'Back.in' }); c.destroy();
   }
+  /* Fast pace: other players' turns play out quicker so nobody sits waiting long. Your own turn stays at normal speed. */
+  pace(p) { const k = !G.fast ? 1 : p && you(p) ? 1 : 1.6; this.tweens.timeScale = k; this.time.timeScale = k; }
   async turn(p) {
     const pc = this.pieces[p.i];
+    this.pace(p);
     this.focus(p); pc.setDepth(10); this.tweens.add({ targets: pc, scale: 1, duration: 150 });
+    // Everyone else gets to call this roll while the turn plays out (runs alongside the turn, so it adds no waiting).
+    const calls = this.startCalls(p);
     this.say(''); await this.banner(p);
     FX.ring(this, pc.x, pc.y + 14, p.color, o => this.Wd(o), 30);
     let mod = {};
@@ -2116,9 +2209,13 @@ class Board extends Phaser.Scene {
       if (this.mapView) this.focus(p);
     }
     let max = 6;
+    if (G.ev === 'turbo' && !mod.kind && !mod.fixed) mod.kind = 'double';
+    const called = await calls;
     if (G.goo && G.goo[p.i]) { delete G.goo[p.i]; max = 3; if (!mod.fixed) { this.say(`${p.name} ${you(p) ? 'are' : 'is'} stuck in goo! Only 1 to 3 this roll.`); SFX.play('goo'); await wait(this, 900); } }
     let n = await this.rollDie(mod.kind, mod.fixed, max);
     this.say(`${p.name} rolled ${n}`);
+    const dice = mod.fixed ? 1 : mod.kind === 'triple' ? 3 : mod.kind === 'double' ? 2 : 1;
+    this.settleCalls(called, n > dice * ((mod.fixed ? 6 : max) + 1) / 2 ? 'big' : 'small');
     while (n > 0) {
       const node = G.map[p.pos];
       const next = node.next.length > 1 ? await this.choosePath(p, node) : node.next[0];
@@ -2132,6 +2229,99 @@ class Board extends Phaser.Scene {
     await this.land(p);
     await wait(this, 350);
     this.tweens.add({ targets: pc, scale: 0.85, duration: 150 }); pc.setDepth(3);
+    this.pace(null);
+  }
+  /* ---- Call it: players who are waiting guess if the current roll will be BIG or small. ----
+     Each waiting human makes the call on their own screen; online, the call is shared like any other choice. */
+  startCalls(p) {
+    const seats = [0, 1, 2, 3].filter(k => k !== p.i && isHum(k));
+    if (!seats.length) return Promise.resolve({});
+    const out = {};
+    return Promise.all(seats.map(k => this.decide(G.players[k], () => this.callBox(p), null, v => v === 'big' || v === 'small' || v === null).then(v => { out[k] = v; }))).then(() => out);
+  }
+  callBox(p) {
+    return new Promise(res => {
+      const c = this.U(this.add.container(W / 2, 438).setDepth(44).setScale(0));
+      const g = this.add.graphics(); g.fillStyle(0x0b2240, 0.94).fillRoundedRect(-230, -44, 460, 88, 22); g.lineStyle(4, p.color).strokeRoundedRect(-230, -44, 460, 88, 22);
+      const head = txt(this, 0, -24, `Call it! Will ${p.name} roll big or small?`, 18, '#f6efe1', { fontStyle: '800' });
+      const bar = this.add.rectangle(-210, 36, 420, 5, 0xffd23f).setOrigin(0, 0.5);
+      c.add([g, head, bar]); this.tweens.add({ targets: c, scale: 1, duration: 220, ease: 'Back.out' });
+      const t0 = Date.now(), LIMIT = 6000; let done = false;
+      const fin = v => { if (done) return; done = true; ev.remove(); this.input.keyboard.off('keydown', keyh);
+        if (v) { head.setText(`You called ${v.toUpperCase()}! (+2 coins if right)`); bs.forEach(b => b.destroy()); this.time.delayedCall(1100 / this.time.timeScale, () => c.destroy()); }
+        else c.destroy();
+        res(v); };
+      const mk = (x, label, v, col) => { const b = button(this, x, 6, label, () => fin(v), 150, col); b.list[1].setFontSize(20); c.add(b); return b; };
+      const bs = [mk(-90, '◀ Small', 'small', 0x2a9d8f), mk(90, 'BIG ▶', 'big', 0xff6b4a)];
+      const keyh = e => { if (e.code === 'ArrowLeft' || e.code === 'KeyQ') fin('small'); else if (e.code === 'ArrowRight' || e.code === 'KeyE') fin('big'); };
+      this.input.keyboard.on('keydown', keyh);
+      const ev = this.time.addEvent({ delay: 50, loop: true, callback: () => { const f = 1 - (Date.now() - t0) / LIMIT; bar.width = Math.max(0, 420 * f); if (f <= 0) fin(null); } });
+      this.events.once('shutdown', () => fin(null));
+    });
+  }
+  settleCalls(called, result) {
+    for (const k in called) {
+      const v = called[k]; if (!v) continue; const q = G.players[k]; G.stats[k].callTries++;
+      if (v === result) { G.stats[k].calls++; if (you(q)) Progress.bump('calls'); this.addCoins(q, 2); if (you(q)) this.float(q, 'Called it!', '#7dffb3'); }
+      else if (you(q)) this.float(q, 'Missed call', '#c9c9c9');
+    }
+  }
+  /* ---- Showdown space: a quick-draw duel. Press the moment you see DRAW! Press early and you lose. ---- */
+  async showdown(p) {
+    const rivals = G.players.filter(q => q !== p);
+    let t;
+    this.say(`Showdown! ${p.name} ${you(p) ? 'challenge' : 'challenges'} a rival to a quick-draw duel.`); SFX.play('fanfare');
+    if (p.bot) { t = rivals.slice().sort((a, b) => b.coins - a.coins)[0]; await wait(this, 600); }
+    else t = G.players[await this.decide(p, () => this.pickFrom(rivals.map((r, i) => ({ label: `${r.name} (${r.coins}●)`, value: r.i, fill: r.color, key: 'Digit' + (i + 1) }))), rivals[0].i, v => rivals.some(r => r.i === v))];
+    const stake = (G.ev === 'duels' ? 2 : 1) * 6 * spaceMult();
+    // The wait before DRAW and the bots' reaction times come from the shared random stream, so every player sees the same duel.
+    const delay = 1400 + Math.floor(R() * 2200), botT = {}; for (const q of [p, t]) if (q.bot) botT[q.i] = 240 + Math.floor(R() * 360);
+    this.pace(null);
+    const c = this.U(this.add.container(W / 2, 250).setDepth(46).setScale(0));
+    const g = this.add.graphics(); g.fillStyle(0x0b2240, 0.95).fillRoundedRect(-300, -130, 600, 260, 30); g.lineStyle(6, 0xff4500).strokeRoundedRect(-300, -130, 600, 260, 30);
+    const head = txt(this, 0, -96, 'SHOWDOWN', 40, '#ff8c42', { fontStyle: '800', stroke: '#12355b', strokeThickness: 6 });
+    const a = this.add.image(-190, 10, 'pip' + p.i).setScale(1.6), b = this.add.image(190, 10, 'pip' + t.i).setScale(1.6).setFlipX(true);
+    const big = txt(this, 0, 6, 'Wait for it...', 34, '#f6efe1', { fontStyle: '800' });
+    const sub = txt(this, 0, 108, `Winner takes ${stake} coins`, 16, '#c9b8ff');
+    const ra = txt(this, -190, 76, '', 20, '#ffd23f', { fontStyle: '800' }), rb = txt(this, 190, 76, '', 20, '#ffd23f', { fontStyle: '800' });
+    c.add([g, head, a, b, big, sub, ra, rb]);
+    await tw(this, { targets: c, scale: 1, duration: 300, ease: 'Back.out' });
+    if (you(p) || you(t)) sub.setText(`Press SPACE or tap the moment you see DRAW!  (winner takes ${stake})`);
+    const t0 = performance.now(); let drawn = false;
+    const drawT = setTimeout(() => { drawn = true; if (!c.scene) return; big.setText('DRAW!').setColor('#ffd23f').setFontSize(64); SFX.play('go'); this.cameras.main.flash(120, 255, 240, 180); }, delay);
+    // Each duelist times their own press on their own screen.
+    const react = () => new Promise(res => {
+      let done = false;
+      const fin = ms => { if (done) return; done = true; this.input.keyboard.off('keydown-SPACE', go); this.input.off('pointerdown', go); clearTimeout(to); res(ms); };
+      const go = () => { const el = performance.now() - t0; if (el < delay) { big.setText('Too early!').setColor('#ff4d6d'); fin(9999); } else fin(Math.round(el - delay)); };
+      const to = setTimeout(() => fin(2000), delay + 2000);
+      this.input.keyboard.on('keydown-SPACE', go); this.input.on('pointerdown', go);
+    });
+    const timeOf = q => q.bot ? Promise.resolve(botT[q.i]) : this.decide(q, react, 2000, v => Number.isFinite(v) && v >= 0 && v <= 9999);
+    const [ta, tb] = await Promise.all([timeOf(p), timeOf(t)]);
+    clearTimeout(drawT);
+    const left = Math.max(0, delay - (performance.now() - t0)); if (left > 0) await new Promise(r => setTimeout(r, left + 250));
+    big.setText('DRAW!').setColor('#ffd23f').setFontSize(64);
+    const fmt = ms => ms >= 9999 ? 'Too early!' : ms >= 2000 ? 'Too slow' : ms + ' ms';
+    ra.setText(fmt(ta)); rb.setText(fmt(tb)); await wait(this, 700);
+    const winner = ta === tb ? null : ta < tb ? p : t, loser = winner === p ? t : p;
+    if (!winner || (ta >= 2000 && tb >= 2000)) { big.setText('No winner!').setFontSize(44); await wait(this, 1200); c.destroy(); return; }
+    big.setText(`${winner.name} ${you(winner) ? 'win' : 'wins'}!`).setColor(hex(winner.color)).setFontSize(48);
+    FX.punch(this, winner === p ? a : b, 1.4, 1.6); this.tweens.add({ targets: winner === p ? b : a, angle: winner === p ? 90 : -90, alpha: 0.5, duration: 400 });
+    SFX.play('slam'); this.cameras.main.shake(250, 0.01); FX.confetti(this, W / 2 + (winner === p ? -190 : 190), 200, e => this.U(e), 30);
+    G.stats[winner.i].duels++; if (you(winner)) Progress.bump('duel');
+    await wait(this, 900); c.destroy();
+    this.say(`${winner.name} ${you(winner) ? 'take' : 'takes'} the Showdown!`); this.loseCoins(loser, stake, winner);
+    if (G.mode === 'brawl') await this.damage(loser, 3, winner);
+    this.botEmote(['👏', '😱'], 0.5);
+    await wait(this, 900);
+  }
+  /* Bots send the odd emote so the table feels alive (cosmetic only, never touches the shared random stream). */
+  botEmote(set, chance) {
+    const bots = [0, 1, 2, 3].filter(k => G.bots[k]);
+    if (!bots.length || Math.random() > chance) return;
+    const k = bots[Math.floor(Math.random() * bots.length)], e = set[Math.floor(Math.random() * set.length)];
+    setTimeout(() => Emotes.show(k, e), 300 + Math.random() * 700);
   }
   async roulette(pick) {
     const names = { CoinStorm: 'Coin Storm', BumperRink: 'Bumper Rink', TickTock: 'Tick Tock Bomb', LanternHunt: 'Lantern Hunt', PaintGrab: 'Paint Grab', CannonKeeper: 'Cannon Keeper', GemDig: 'Gem Dig', TileDrop: 'Tile Drop' };
@@ -2157,19 +2347,49 @@ class Board extends Phaser.Scene {
     await tw(this, { targets: name, scale: 1.4, duration: 180, yoyo: true, ease: 'Quad.out' });
     await wait(this, 1100);
   }
+  /* A twist at the start of every round after the first, and a comeback boost on the last round. */
+  async roundEvent() {
+    G.ev = null;
+    if (G.round === G.maxRounds) {
+      await this.eventCard('Final Frenzy!', 'Spaces and Showdowns pay double this round. Last place gets a free item!', '#ff6b4a');
+      const last = G.players.slice().sort((a, b) => a.stars - b.stars || a.coins - b.coins)[0];
+      this.focus(last); this.say(`Comeback boost for ${last.name}!`); this.giveItem(last, randItem()); await wait(this, 1200);
+      return;
+    }
+    if (G.round === 1) return;
+    const pool = EVENT_KEYS.filter(k => k !== G.lastEv), k = pool[Math.floor(R() * pool.length)]; G.ev = G.lastEv = k; this.refresh();
+    await this.eventCard(EVENTS[k].name, EVENTS[k].desc, EVENTS[k].col);
+    if (k === 'gifts') { for (const p of G.players) { this.giveItem(p, randItem()); await wait(this, 300); } await wait(this, 700); }
+    if (k === 'robin') { const by = G.players.slice().sort((a, b) => b.coins - a.coins); const rich = by[0], poor = by[3];
+      if (rich.coins > poor.coins) { this.focus(rich); this.loseCoins(rich, 6, poor); this.say(`${rich.name} ${you(rich) ? 'give' : 'gives'} 6 coins to ${poor.name}.`); await wait(this, 1300); } }
+    if (k === 'hop') { placeChest(G.chest); this.cameras.main.stopFollow(); this.cameras.main.pan(G.map[G.chest].x, G.map[G.chest].y, 600); await this.placeChestObj(true); await wait(this, 700); }
+  }
+  async eventCard(title, desc, col) {
+    const c = this.U(this.add.container(W / 2, 240).setDepth(45).setScale(0));
+    const g = this.add.graphics(); g.fillStyle(0x0b2240, 0.95).fillRoundedRect(-280, -90, 560, 180, 28); g.lineStyle(6, Phaser.Display.Color.HexStringToColor(col).color).strokeRoundedRect(-280, -90, 560, 180, 28);
+    c.add([g, txt(this, 0, -58, 'ROUND EVENT', 20, '#c9b8ff', { fontStyle: '800' }), txt(this, 0, -16, title, 44, col, { fontStyle: '800', stroke: '#12355b', strokeThickness: 6 }),
+      txt(this, 0, 46, desc, 20, '#f6efe1', { align: 'center', wordWrap: { width: 500 } })]);
+    SFX.play('fanfare'); await tw(this, { targets: c, scale: 1, duration: 320, ease: 'Back.out' });
+    FX.confetti(this, W / 2, 200, e => this.U(e), 30); await wait(this, 2200);
+    await tw(this, { targets: c, scale: 0, duration: 200, ease: 'Back.in' }); c.destroy();
+  }
   async flow() {
     if (this.results) {
       this.say('Minigame prizes!'); await wait(this, 500);
       for (let k = 0; k < this.results.length; k++) { this.addCoins(G.players[this.results[k]], this.payouts[k]); await wait(this, 450); }
+      G.stats[this.results[0]].mg++; if (this.results[0] === G.me) Progress.bump('mg');
       await wait(this, 800);
       G.round++;
       this.results = null;
       if (G.round > G.maxRounds) { this.say('That was the last round!'); await wait(this, 1200); goScene(this, 'End'); return; }
       this.refresh();
     }
+    this.pace(null);
     if (G.round === G.maxRounds) { this.say(''); FX.slam(this, 'LAST ROUND!', '#ff6b4a', o => this.U(o), 250); this.cameras.main.shake(300, 0.006); await wait(this, 1600); }
     else { this.say(''); FX.slam(this, `ROUND ${G.round}`, '#f4d58d', o => this.U(o), 250); await wait(this, 1300); }
+    await this.roundEvent();
     for (const p of G.players) await this.turn(p);
+    G.ev = null; this.refresh();
     const pool = ['CoinStorm', 'BumperRink', 'TickTock', 'LanternHunt', 'PaintGrab', 'CannonKeeper', 'GemDig', 'TileDrop'].filter(k => k !== G.lastGame);
     const pick = pool[Math.floor(R() * pool.length)];
     G.lastGame = pick; G.mg++; G.mgSeed = Math.floor(R() * 2 ** 31);
@@ -2919,24 +3139,60 @@ class End extends Phaser.Scene {
     const win = ranked[0];
     txt(this, W / 2, 100, win.i === G.me ? 'You win the party!' : `${win.name} wins the party!`, 46, '#12355b', { fontStyle: '800' });
     const place = ranked.findIndex(p => p.i === G.me), earned = [40, 25, 15, 10][place] + (G.online ? 10 : 0);
-    Profile.data.tickets += earned; Profile.data.games++; if (place === 0) Profile.data.wins++; Profile.save();
-    txt(this, W / 2, 470, `+${earned} tickets for the Locker (you have ${Profile.data.tickets})`, 20, '#3d405b');
+    const st = G.stats || newStats(), lv0 = Progress.level().lv;
+    Profile.data.tickets += earned; Profile.data.games++; if (place === 0) Profile.data.wins++;
+    const pr = Progress.finishMatch(place, st[G.me], G.players[G.me].stars); Profile.save();
+    // Party awards: everyone can shine at something, even without winning.
+    const best = (f, min = 1) => { const top = [0, 1, 2, 3].sort((a, b) => f(b) - f(a))[0]; return f(top) >= min ? G.players[top].name : null; };
+    const aw = [['Minigame MVP', best(k => st[k].mg)], ['Sharpshooter', best(k => st[k].calls)], ['Showdown Champ', best(k => st[k].duels)], ['Moneybags', best(k => st[k].got, 10)]].filter(a => a[1]);
+    txt(this, W / 2, 428, aw.map(a => `${a[0]}: ${a[1]}`).join('   ·   '), 17, '#6c584c', { fontStyle: '800', align: 'center', wordWrap: { width: 640 } });
+    const tix = earned + pr.streak + pr.quests.reduce((n, q) => n + QUESTS[q].tix, 0) + pr.levels * 25;
+    const parts = [`+${tix} tickets (you have ${Profile.data.tickets})`, `+${pr.xp} xp`];
+    if (pr.levels) parts.push(`LEVEL UP! Now level ${lv0 + pr.levels}`);
+    txt(this, W / 2, 462, parts.join('   ·   '), 19, '#12355b', { fontStyle: '800' });
+    const extra = [...pr.quests.map(q => `Quest done: ${QUESTS[q].text}`), pr.streak ? `${Profile.data.streak.n}-day streak bonus` : ''].filter(Boolean).join('  ·  ');
+    if (extra) txt(this, W / 2, 488, extra, 15, '#2a9d8f', { fontStyle: '800' });
     const champ = this.add.image(W / 2, 196, 'pip' + win.i).setScale(1.8);
     this.add.star(W / 2, 148, 5, 10, 22, 0xffd23f).setStrokeStyle(3, 0xc98a00);
     this.tweens.add({ targets: champ, y: 188, duration: 380, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
     ranked.forEach((p, k) => {
-      const y = 270 + k * 48;
+      const y = 262 + k * 42;
       txt(this, 300, y, ['1st', '2nd', '3rd', '4th'][k], 26, '#3d405b');
-      this.add.image(370, y - 6, 'pip' + p.i).setScale(0.7);
+      this.add.image(370, y - 6, 'pip' + p.i).setScale(0.6);
       txt(this, 470, y, p.name, 26, hex(p.color), { stroke: '#12355b', strokeThickness: 4 });
       txt(this, 620, y, G.mode === 'brawl' ? `★ ${p.stars}  ● ${p.coins}  KO ${p.kos}` : `★ ${p.stars}   ● ${p.coins}`, 24, '#12355b');
     });
-    button(this, W / 2, 520, 'Back to menu', () => goScene(this, 'Title'), 240);
+    button(this, W / 2, 530, 'Back to menu', () => goScene(this, 'Title'), 240);
     this.cameras.main.fadeIn(400, 11, 34, 64); this._leaving = false;
     FX.confetti(this, W / 2, 140, undefined, 80); SFX.play('win');
     this.time.addEvent({ delay: 900, loop: true, callback: () => FX.confetti(this, Phaser.Math.Between(200, W - 200), 60, undefined, 24) });
   }
 }
+
+/* ---------------- Emotes: quick reactions anyone can send at any time ----------------
+   Purely cosmetic and shared online through presence, so they can never break the match.
+   Keys Z X C V B N, or the bar on the right. */
+const EMOTES = ['👏', '😂', '😱', '😤', '🎉', '👋'];
+const EMO_KEYS = ['KeyZ', 'KeyX', 'KeyC', 'KeyV', 'KeyB', 'KeyN'];
+const Emotes = {
+  scene: null, n: 0, last: 0, seen: {},
+  send(i) {
+    if (Date.now() - this.last < 700 || !EMOTES[i]) return; this.last = Date.now();
+    this.show(G.me, EMOTES[i]);
+    if (G.online && Net.mroom) { this.n++; Net.mroom.presence({ emo: [this.n, i] }).catch(() => {}); }
+    // A friendly bot sometimes answers back.
+    if (!G.online || G.bots.some(Boolean)) { const bots = [0, 1, 2, 3].filter(k => G.bots[k]); if (bots.length && Math.random() < 0.35)
+      setTimeout(() => this.show(bots[Math.floor(Math.random() * bots.length)], EMOTES[Math.floor(Math.random() * EMOTES.length)]), 500 + Math.random() * 900); }
+  },
+  show(k, e) { if (this.scene) this.scene.showEmote(k, e); },
+  poll() {
+    if (!G.online || !Net.mroom || !Net.start) return;
+    for (const s of Net.humanSeats()) { if (s === G.me) continue;
+      const p = Net.peerOf(s), v = p && p.presence.emo; if (!Array.isArray(v) || !Number.isFinite(v[0])) continue;
+      if (this.seen[s] == null) { this.seen[s] = v[0]; continue; }
+      if (v[0] !== this.seen[s]) { this.seen[s] = v[0]; if (EMOTES[v[1]]) this.show(s, EMOTES[v[1]]); } }
+  }
+};
 
 /* ---------------- Overlay: in-game menu (Esc or the Menu button) ---------------- */
 const GAME_SCENES = ['Board', 'CoinStorm', 'BumperRink', 'TickTock', 'LanternHunt', 'PaintGrab', 'CannonKeeper', 'GemDig', 'TileDrop'];
@@ -2960,6 +3216,24 @@ class Overlay extends Phaser.Scene {
     this.quitBtn = button(this, W / 2, H / 2 + 100, 'Quit to menu', () => this.quit(), 260, 0xe63946);
     this.panel.add([dim, g, this.title, this.note, button(this, W / 2, H / 2 + 25, 'Resume', () => this.toggle(false), 260, 0x2a9d8f), this.quitBtn]);
     this.input.keyboard.on('keydown-ESC', () => { if (this.game_()) this.toggle(); });
+    // emote bar
+    Emotes.scene = this;
+    this.emoBar = this.add.container(W - 26, 200).setDepth(9);
+    EMOTES.forEach((e, i) => { const b = this.add.container(0, i * 42), bg = this.add.graphics(); bg.fillStyle(0x0b2240, 0.6).fillRoundedRect(-19, -19, 38, 38, 12);
+      b.add([bg, txt(this, 0, 1, e, 22)]).setSize(38, 38).setInteractive({ useHandCursor: true });
+      b.on('pointerdown', (p, x, y, ev) => { ev && ev.stopPropagation(); Emotes.send(i); FX.punch(this, b, 1.25, 1); });
+      b.on('pointerover', () => b.setScale(1.12)).on('pointerout', () => b.setScale(1));
+      this.emoBar.add(b); });
+    this.input.keyboard.on('keydown', e => { const i = EMO_KEYS.indexOf(e.code); if (i >= 0 && this.game_() && !this.panel.visible) Emotes.send(i); });
+  }
+  showEmote(k, e) {
+    if (!this.game_()) return;
+    const x = 120 + k * 240, col = G.players[k] ? G.players[k].color : 0xffffff;
+    const c = this.add.container(x + Phaser.Math.Between(-30, 30), 470).setDepth(15).setScale(0);
+    const g = this.add.graphics(); g.fillStyle(0xffffff).fillCircle(0, 0, 30); g.lineStyle(5, col).strokeCircle(0, 0, 30); g.fillStyle(0xffffff).fillTriangle(-8, 26, 8, 26, 0, 40);
+    c.add([g, txt(this, 0, 2, e, 34)]);
+    this.tweens.add({ targets: c, scale: 1, duration: 260, ease: 'Back.out' });
+    this.tweens.add({ targets: c, y: 400, alpha: 0, delay: 1300, duration: 700, ease: 'Quad.in', onComplete: () => c.destroy() });
   }
   game_() { return GAME_SCENES.find(k => this.scene.isActive(k) || this.scene.isPaused(k)); }
   toggle(open = !this.panel.visible) {
@@ -2977,6 +3251,7 @@ class Overlay extends Phaser.Scene {
     this.scene.launch('Title', note ? { note } : undefined);
   }
   update() {
+    Emotes.poll(); this.emoBar.setVisible(this.game_() === 'Board' && !this.panel.visible);
     if (G.online && Net.match && Net.start && Net.hostGone()[G.me] != null) return this.quit(true, 'You were away too long, so a bot finished the match for you.');
     const k = this.game_();
     this.btn.setVisible(!!k); this.snd.x = k ? W - 170 : W - 62;
