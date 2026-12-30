@@ -3,7 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pip Party prototype</title>
+<title>Pip Party: free online party board game</title>
+<meta name="description" content="Roll the dice, race around 3D boards, use sneaky items and battle in minigames. Play free in your browser against bots or friends online. No download.">
+<meta name="theme-color" content="#12355b">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%AD%90%3C/text%3E%3C/svg%3E">
+<link rel="canonical" href="https://tristanphan11.github.io/pip-party/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://tristanphan11.github.io/pip-party/">
+<meta property="og:title" content="Pip Party: free online party board game">
+<meta property="og:description" content="Roll, race and grab the star! A free party board game with minigames, items and online play. No download.">
+<meta property="og:image" content="https://tristanphan11.github.io/pip-party/og.png">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Pip Party: free online party board game">
+<meta name="twitter:description" content="Roll, race and grab the star! Free in your browser, with bots or friends online.">
+<meta name="twitter:image" content="https://tristanphan11.github.io/pip-party/og.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&display=swap" rel="stylesheet">
 <style>
@@ -94,6 +108,16 @@ const G = { players: [], round: 1, maxRounds: 6, spaces: [], star: 0, lastGame: 
 const cleanNick = s => String(s || '').replace(/[^A-Za-z0-9 _.-]/g, '').trim().slice(0, 12);
 const SITE = !!(window.PIP_SUPABASE && window.PIP_SUPABASE.url && window.PIP_SUPABASE.key);
 const R = () => G.rng();
+/* Sharing: the phone share sheet where there is one, otherwise copy to the clipboard. */
+const GAME_URL = SITE ? location.origin + location.pathname : '';
+function shareText(scene, text, x = W / 2, y = 40) {
+  const full = text + (GAME_URL ? ' ' + GAME_URL : '');
+  const toast = m => { const t = txt(scene, x, y, m, 18, '#12355b', { backgroundColor: '#7dffb3', padding: { x: 12, y: 6 }, fontStyle: '800' }).setDepth(90); scene.tweens.add({ targets: t, alpha: 0, delay: 1800, duration: 400, onComplete: () => t.destroy() }); };
+  if (navigator.share && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)) { navigator.share({ title: 'Pip Party', text, url: GAME_URL || undefined }).catch(() => {}); return; }
+  (navigator.clipboard ? navigator.clipboard.writeText(full) : Promise.reject()).then(() => toast('Link copied! Paste it to your friends.'), () => toast(full));
+}
+/* Bot difficulty (offline only; online always uses normal so every screen runs the same bots). */
+const DIFF = () => G.online ? 'normal' : (G.diff || 'normal');
 const you = p => p.i === G.me;
 const isHum = k => !G.bots[k];
 
@@ -1335,17 +1359,17 @@ class Title extends Phaser.Scene {
     rib.add([rg, txt(this, 0, 0, 'Roll. Race. Grab the star!', 22, '#ffffff', { fontStyle: '800' })]); rib.setScale(0); this.tweens.add({ targets: rib, scale: 1, duration: 500, delay: 900, ease: 'Back.out' });
     // ---- stage with the four tokens ----
     const st = this.add.graphics();
-    st.fillStyle(0x0b2240, 0.35).fillEllipse(300, 470, 470, 92);
-    st.fillStyle(0x9b5de5).fillEllipse(300, 456, 450, 86); st.fillStyle(0xc77dff).fillEllipse(300, 448, 450, 80);
-    for (let k = 0; k < 12; k++) st.fillStyle(k % 2 ? 0xffd23f : 0xffffff).fillCircle(300 + Math.cos(k / 12 * Math.PI * 2) * 210, 448 + Math.sin(k / 12 * Math.PI * 2) * 36, 4.5);
-    this.lights = []; for (let k = 0; k < 12; k++) this.lights.push(this.add.circle(300 + Math.cos(k / 12 * Math.PI * 2) * 210, 448 + Math.sin(k / 12 * Math.PI * 2) * 36, 4.5, 0xffffff));
+    st.fillStyle(0x0b2240, 0.35).fillEllipse(300, 512, 470, 92);
+    st.fillStyle(0x9b5de5).fillEllipse(300, 498, 450, 86); st.fillStyle(0xc77dff).fillEllipse(300, 490, 450, 80);
+    for (let k = 0; k < 12; k++) st.fillStyle(k % 2 ? 0xffd23f : 0xffffff).fillCircle(300 + Math.cos(k / 12 * Math.PI * 2) * 210, 490 + Math.sin(k / 12 * Math.PI * 2) * 36, 4.5);
+    this.lights = []; for (let k = 0; k < 12; k++) this.lights.push(this.add.circle(300 + Math.cos(k / 12 * Math.PI * 2) * 210, 490 + Math.sin(k / 12 * Math.PI * 2) * 36, 4.5, 0xffffff));
     this.time.addEvent({ delay: 180, loop: true, callback: () => { this.lt = (this.lt || 0) + 1; this.lights.forEach((l, k) => l.setFillStyle((k + this.lt) % 3 ? 0xffd23f : 0xffffff, (k + this.lt) % 3 === 0 ? 1 : 0.55)); } });
-    const spots = [[165, 432], [255, 420], [345, 420], [435, 432]];
+    const spots = [[165, 476], [255, 464], [345, 464], [435, 476]];
     this.toks = spots.map(([x, y], i) => {
       makeCharTex(this, 'tpip' + i, G.cos[i] || BOT_COS[i], 2);
       const sh = this.add.ellipse(x, y + 10, 64, 14, 0x000000, 0.25);
       const im = this.add.image(x, y, 'tpip' + i).setOrigin(0.5, 0.82).setScale(0).setInteractive({ useHandCursor: true });
-      this.tweens.add({ targets: im, scale: 0.95, duration: 450, delay: 600 + i * 130, ease: 'Back.out', onComplete: () => this.tweens.add({ targets: im, scaleY: 1.0, scaleX: 0.92, duration: 520 + i * 40, yoyo: true, repeat: -1, ease: 'Sine.inOut' }) });
+      this.tweens.add({ targets: im, scale: 0.74, duration: 450, delay: 600 + i * 130, ease: 'Back.out', onComplete: () => this.tweens.add({ targets: im, scaleY: 0.78, scaleX: 0.72, duration: 520 + i * 40, yoyo: true, repeat: -1, ease: 'Sine.inOut' }) });
       const tag = this.add.container(x, y + 34); const tb = this.add.graphics(); const tn = txt(this, 0, 0, NAMES[i], 16, '#ffffff', { fontStyle: '800' });
       tb.fillStyle(COLORS[i]).fillRoundedRect(-tn.width / 2 - 10, -12, tn.width + 20, 24, 12); tb.lineStyle(3, 0x12355b).strokeRoundedRect(-tn.width / 2 - 10, -12, tn.width + 20, 24, 12);
       tag.add([tb, tn]);
@@ -1366,7 +1390,12 @@ class Title extends Phaser.Scene {
     this.mode = G.pickMode || 'party';
     label(138, 'MODE');
     const modeTip = txt(this, 760, 196, '', 14, '#6c584c'); P.add(modeTip);
-    const modeChips = [['party', 'Party', 0xff6b4a], ['brawl', 'Brawl', 0xe63946]].map(([k, l, c], i) => this.chip(P, 680 + i * 160, 166, l, 146, c, () => { this.mode = G.pickMode = k; showMode(); }));
+    const modeChips = [['party', 'Party', 0xff6b4a], ['brawl', 'Brawl', 0xe63946]].map(([k, l, c], i) => this.chip(P, 662 + i * 122, 166, l, 110, c, () => { this.mode = G.pickMode = k; showMode(); }));
+    // Bot difficulty
+    G.diff = G.diff || 'normal'; P.add(txt(this, 878, 138, 'BOTS', 17, '#6c584c', { fontStyle: '800' }));
+    const DL = { easy: 'Easy', normal: 'Normal', hard: 'Hard' }, DC = { easy: 0x8ac926, normal: 0x4cc9f0, hard: 0x9b5de5 };
+    const dc = this.chip(P, 878, 166, '', 88, 0x4cc9f0, () => { G.diff = { easy: 'normal', normal: 'hard', hard: 'easy' }[G.diff]; showDiff(); });
+    const showDiff = () => { dc.recolor(DC[G.diff]); dc.list[1].setText(DL[G.diff]).setFontSize(17); }; showDiff();
     const showMode = () => { modeChips.forEach((c, i) => c.set(['party', 'brawl'][i] === this.mode)); modeTip.setText(this.mode === 'brawl' ? 'Health, attack items and knockouts!' : 'The classic race for stars and coins.'); };
     showMode();
     // rounds
@@ -1402,6 +1431,15 @@ class Title extends Phaser.Scene {
       const show = () => { nt.setText(`${Profile.data.nick || 'Pick a name'}  ✎`); const w = Math.max(160, nt.width + 36); ng.clear().fillStyle(0x12355b).fillRoundedRect(-w / 2, -17, w, 34, 17).lineStyle(3, 0x4cc9f0).strokeRoundedRect(-w / 2, -17, w, 34, 17); }; show();
       nc.on('pointerdown', () => askNick().then(show));
     }
+    // How to play: a button, and it opens by itself on a first visit.
+    const hb = this.add.container(86, 30), hg = this.add.graphics(), ht = txt(this, 10, 0, 'How to play', 17, '#12355b', { fontStyle: '800' });
+    hg.fillStyle(0xffffff).fillRoundedRect(-70, -16, 140, 32, 16).lineStyle(3, 0x12355b).strokeRoundedRect(-70, -16, 140, 32, 16);
+    hg.fillStyle(0xff6b4a).fillCircle(-52, 0, 11); hb.add([hg, ht, txt(this, -52, -1, '?', 17, '#ffffff', { fontStyle: '800' })]).setSize(140, 32).setInteractive({ useHandCursor: true });
+    hb.on('pointerdown', () => { SFX.play('click'); goScene(this, 'HowTo'); });
+    hb.on('pointerover', () => hb.setScale(1.06)); hb.on('pointerout', () => hb.setScale(1));
+    this.tweens.add({ targets: hb, angle: { from: -3, to: 3 }, duration: 160, yoyo: true, repeat: 3, delay: 2600, repeatDelay: 0, hold: 0 });
+    let seen = '1'; try { seen = localStorage.getItem('pip-howto'); } catch (e) {}
+    if (!seen && !(data && data.note)) this.time.delayedCall(900, () => { if (this.scene.isActive()) goScene(this, 'HowTo'); });
     if (data && data.note) {
       const n = txt(this, W / 2, 30, data.note, 20, '#12355b', { backgroundColor: '#ffd23f', padding: { x: 14, y: 6 } }).setDepth(50);
       this.tweens.add({ targets: n, alpha: 0, delay: 5000, duration: 600, onComplete: () => n.destroy() });
@@ -1409,7 +1447,7 @@ class Title extends Phaser.Scene {
   }
   /* Level, streak and today's quests, front and centre so there is always a next goal. */
   questCard() {
-    const c = this.add.container(300, 286), g = this.add.graphics(), L = Progress.level(), d = Profile.data, qs = Progress.daily();
+    const c = this.add.container(300, 268), g = this.add.graphics(), L = Progress.level(), d = Profile.data, qs = Progress.daily();
     g.fillStyle(0x0b2240, 0.72).fillRoundedRect(-215, -68, 430, 142, 20); g.lineStyle(3, 0xffd23f, 0.8).strokeRoundedRect(-215, -68, 430, 142, 20);
     const lv = txt(this, -196, -48, `Level ${L.lv}`, 22, '#ffd23f', { fontStyle: '800' }).setOrigin(0, 0.5);
     g.fillStyle(0x000000, 0.4).fillRoundedRect(-90, -55, 170, 14, 7); g.fillStyle(0x4cc9f0).fillRoundedRect(-90, -55, Math.max(14, 170 * L.into / L.need), 14, 7);
@@ -1420,7 +1458,7 @@ class Title extends Phaser.Scene {
     qs.forEach((q, i) => { const Q = QUESTS[q.id], y = 4 + i * 23;
       c.add(txt(this, -196, y, (q.done ? '✔ ' : '○ ') + Q.text, 16, q.done ? '#7dffb3' : '#f6efe1', { fontStyle: '700' }).setOrigin(0, 0.5));
       c.add(txt(this, 198, y, q.done ? 'Done' : `${Math.min(q.n, Q.goal)}/${Q.goal}  ·  ${Q.tix} 🎟`, 15, q.done ? '#7dffb3' : '#ffd23f', { fontStyle: '800' }).setOrigin(1, 0.5)); });
-    c.setScale(0); this.tweens.add({ targets: c, scale: 1, duration: 450, delay: 1000, ease: 'Back.out' });
+    c.setScale(0); this.tweens.add({ targets: c, scale: 0.86, duration: 450, delay: 1000, ease: 'Back.out' });
   }
   hopTok(i) {
     const t = this.toks && this.toks[i]; if (!t || t.busy) return; t.busy = true; SFX.play('hop', i);
@@ -1434,6 +1472,7 @@ class Title extends Phaser.Scene {
     let on = false;
     const draw = () => { g.clear(); g.fillStyle(0x0b2240, 0.25).fillRoundedRect(-w / 2, -14, w, 34, 14);
       g.fillStyle(on ? col : 0xffffff).fillRoundedRect(-w / 2, -18, w, 34, 14); g.lineStyle(3, on ? 0x12355b : 0xd9c9a3).strokeRoundedRect(-w / 2, -18, w, 34, 14); t.setColor(on ? '#ffffff' : '#12355b').setY(-1); };
+    c.recolor = cc => { col = cc; on = true; draw(); c.setScale(0.85); this.tweens.add({ targets: c, scale: 1, duration: 260, ease: 'Back.out' }); };
     c.set = v => { const was = on; on = v; draw(); if (v && !was) { c.setScale(0.85); this.tweens.add({ targets: c, scale: 1, duration: 260, ease: 'Back.out' }); } };
     c.on('pointerover', () => { if (!on) this.tweens.add({ targets: c, scale: 1.07, duration: 100 }); });
     c.on('pointerout', () => this.tweens.add({ targets: c, scale: 1, duration: 100 }));
@@ -1462,6 +1501,77 @@ class Title extends Phaser.Scene {
     g.fillStyle(0xffffff).fillPoints(pts, true); g.generateTexture('mstar', 32, 32); g.destroy();
     g = this.make.graphics({ add: false }); g.fillStyle(0xc99700).fillCircle(12, 13, 11); g.fillStyle(0xffd23f).fillCircle(12, 11, 11); g.fillStyle(0xfff3b0).fillCircle(9, 8, 3.5); g.generateTexture('mcoin', 24, 26); g.destroy();
     g = this.make.graphics({ add: false }); g.fillStyle(0xff6b4a).fillRoundedRect(2, 4, 30, 18, 4); g.fillStyle(0xffffff).fillCircle(2, 13, 4).fillCircle(32, 13, 4); g.lineStyle(2, 0xffffff, 0.8).lineBetween(11, 7, 11, 19); g.generateTexture('mticket', 34, 26); g.destroy();
+  }
+}
+
+
+/* ---------------- How to play: four quick pages for new players ---------------- */
+class HowTo extends Phaser.Scene {
+  constructor() { super('HowTo'); }
+  create() {
+    try { localStorage.setItem('pip-howto', '1'); } catch (e) {}
+    this.cameras.main.setBackgroundColor('#1d4e89').fadeIn(300, 11, 34, 64);
+    const bg = this.add.graphics(); bg.fillGradientStyle(0x3a7bd5, 0x3a7bd5, 0x173d73, 0x173d73, 1).fillRect(0, 0, W, H);
+    const card = this.add.graphics(); card.fillStyle(0x0b2240, 0.4).fillRoundedRect(96, 66, 780, 470, 32);
+    card.fillStyle(0xfff4d6).fillRoundedRect(90, 56, 780, 470, 32); card.lineStyle(5, 0x12355b).strokeRoundedRect(90, 56, 780, 470, 32);
+    this.page = 0; this.box = this.add.container(0, 0);
+    this.dots = [0, 1, 2, 3].map(i => this.add.circle(W / 2 - 36 + i * 24, 500, 7, 0x12355b));
+    this.back = button(this, 230, 562, 'Back', () => this.show(this.page - 1), 160, 0x6c757d);
+    this.next = button(this, W - 230, 562, 'Next', () => this.page === 3 ? this.done() : this.show(this.page + 1), 200, 0xff6b4a);
+    button(this, W / 2, 562, 'Skip', () => this.done(), 130, 0x2a9d8f);
+    this.input.keyboard.on('keydown-RIGHT', () => this.page < 3 && this.show(this.page + 1));
+    this.input.keyboard.on('keydown-LEFT', () => this.page > 0 && this.show(this.page - 1));
+    this.input.keyboard.on('keydown-SPACE', () => this.page === 3 ? this.done() : this.show(this.page + 1));
+    this.input.keyboard.on('keydown-ESC', () => this.done());
+    this.show(0);
+  }
+  done() { goScene(this, 'Title'); }
+  space(x, y, type, r = 26) {
+    const c = this.add.container(x, y), g = this.add.graphics(), col = SPACE_COL[type];
+    g.fillStyle(Phaser.Display.Color.IntegerToColor(col).darken(25).color).fillEllipse(0, 6, r * 2, r * 1.3); g.fillStyle(col).fillEllipse(0, 0, r * 2, r * 1.3);
+    g.fillStyle(0xffffff, 0.3).fillEllipse(-r * 0.35, -r * 0.25, r * 0.6, r * 0.3);
+    c.add([g, txt(this, 0, -1, SPACE_LABEL[type], r * 0.62, '#ffffff', { fontStyle: '800', stroke: '#12355b', strokeThickness: 4 })]); return c;
+  }
+  show(i) {
+    this.page = Phaser.Math.Clamp(i, 0, 3); const b = this.box; b.removeAll(true); SFX.play('whoosh');
+    this.dots.forEach((d, k) => d.setFillStyle(k === this.page ? 0xff6b4a : 0x12355b, k === this.page ? 1 : 0.3).setScale(k === this.page ? 1.3 : 1));
+    this.back.setVisible(this.page > 0); this.next.list[1].setText(this.page === 3 ? "Let's play!" : 'Next');
+    const T = (y, s, size, col = '#12355b') => { const t = txt(this, W / 2, y, s, size, col, { fontStyle: '800', align: 'center', wordWrap: { width: 680 } }); b.add(t); return t; };
+    const pop = (o, d = 0) => { const sc = o.scale || 1; o.setScale(0); this.tweens.add({ targets: o, scale: sc, duration: 380, delay: d, ease: 'Back.out' }); b.add(o); return o; };
+    if (this.page === 0) {
+      T(100, 'Goal: collect the most stars ★', 34);
+      T(144, 'Everyone takes turns rolling the die and hopping around the board.', 19, '#6c584c');
+      const chest = this.add.image(W / 2 + 170, 300, 'mstar').setTint(0xffd23f).setScale(4); pop(chest, 300);
+      this.tweens.add({ targets: chest, angle: 360, duration: 4000, repeat: -1 });
+      const tok = this.add.image(W / 2 - 200, 318, 'pip0').setScale(1.6); pop(tok, 100);
+      for (let k = 0; k < 4; k++) pop(this.space(W / 2 - 110 + k * 64, 340, ['blue', 'blue', 'red', 'blue'][k], 22), 150 + k * 80);
+      this.tweens.add({ targets: tok, y: 290, duration: 300, yoyo: true, repeat: -1, ease: 'Quad.out' });
+      T(410, 'Reach the glowing star chest with 20 coins to buy a star.\nThen the chest moves somewhere new!', 20);
+    }
+    if (this.page === 1) {
+      T(100, 'Where you land matters', 34);
+      const rows = [['blue', 'Get 3 coins'], ['red', 'Lose 3 coins'], ['item', 'Get a free item'], ['lucky', 'Something random happens'], ['duel', 'Showdown! A quick-draw duel'], ['shop', 'Buy items with coins']];
+      rows.forEach(([t, d], k) => { const x = k % 2 ? 520 : 170, y = 180 + Math.floor(k / 2) * 92;
+        pop(this.space(x, y, t, 30), k * 90); const tt = txt(this, x + 46, y, d, 19, '#12355b', { fontStyle: '800' }).setOrigin(0, 0.5); b.add(tt); });
+      T(458, 'Use items before you roll: double dice, traps, coin magnets and more.', 18, '#6c584c');
+    }
+    if (this.page === 2) {
+      T(100, 'Minigame after every round', 34);
+      T(144, 'All four players jump into a quick game. Winners earn coins:', 19, '#6c584c');
+      ['1st', '2nd', '3rd', '4th'].forEach((pl, k) => { const x = 210 + k * 180;
+        const ph = [90, 66, 48, 34][k], ped = this.add.rectangle(x, 330, 120, ph, [0xffd23f, 0xd9d9d9, 0xe0a370, 0x8ab4f8][k]).setOrigin(0.5, 1).setStrokeStyle(4, 0x12355b); pop(ped, k * 120);
+        const im = this.add.image(x, 330 - ph - 40, 'pip' + k).setScale(1.2); pop(im, 100 + k * 120);
+        b.add(txt(this, x, 350, pl, 22, '#12355b', { fontStyle: '800' })); b.add(txt(this, x, 380, ['+10', '+5', '+2', '+0'][k] + ' coins', 18, '#c98a00', { fontStyle: '800' })); });
+      T(440, 'Arrow keys or WASD to move, Space for action. On a phone, hold your finger where you want to go.', 17, '#6c584c');
+    }
+    if (this.page === 3) {
+      T(100, 'Twists and bonus stars', 34);
+      const lines = [['Round events', 'Each round has a twist, like a Star Sale or Turbo Dice.'], ['Final Frenzy', 'The last round pays double, so nobody is out of it.'],
+        ['Bonus stars', 'At the end, extra stars go to the minigame, coin and item champions.'], ['Brawl mode', 'Health, attacks and knockouts for a wilder game.']];
+      lines.forEach(([h, d], k) => { const y = 170 + k * 72; const star = this.add.image(170, y, 'mstar').setTint([0xff6b4a, 0xff9f1c, 0xffd23f, 0xe63946][k]).setScale(1.6); pop(star, k * 110);
+        b.add(txt(this, 205, y - 12, h, 22, '#12355b', { fontStyle: '800' }).setOrigin(0, 0.5)); b.add(txt(this, 205, y + 14, d, 17, '#6c584c', { fontStyle: '700' }).setOrigin(0, 0.5)); });
+      T(468, 'Play bots now, or press Find match to play with people online.', 18, '#2a9d8f');
+    }
   }
 }
 
@@ -1532,7 +1642,8 @@ class Queue extends Phaser.Scene {
     this.list = this.add.container(0, 0);
     this.cancel = button(this, W / 2 - 130, 480, 'Cancel', () => this.leave(), 220, 0x6c757d);
     this.bots = button(this, W / 2 + 130, 480, 'Play vs bots', () => this.startNow(), 220).setVisible(false);
-    this.hint = txt(this, W / 2, 422, '', 18, '#3d405b');
+    this.hint = txt(this, W / 2, 440, '', 16, '#3d405b');
+    if (SITE) { const inv = button(this, W / 2, 400, 'Invite friends', () => shareText(this, 'Come play Pip Party with me! It is a free party board game in your browser.', W / 2, 365), 220, 0xff9f1c); inv.list[1].setFontSize(20); inv.setScale(0.85); }
     this.input.keyboard.on('keydown-ESC', () => { if (!this.joining) this.leave(); });
     this.t0 = Date.now(); this.joining = false; this.online = false;
     this.events.once('shutdown', () => { if (!this.joining) Net.dequeue(); });
@@ -1934,7 +2045,7 @@ class Board extends Phaser.Scene {
     if (opts.length === 1) { if (you(p) && node.next.length > 1) { this.say(`You need ${TOLL} coins to cross the bridge.`); await wait(this, 900); } return opts[0]; }
     if (p.bot) {
       const best = opts.slice().sort((a, b) => G.dist[a] - G.dist[b]);
-      return R() < 0.8 ? best[0] : best[best.length - 1];
+      return R() < ({ easy: 0.55, normal: 0.8, hard: 0.97 })[DIFF()] ? best[0] : best[best.length - 1];
     }
     if (!you(p)) this.say(`${p.name} is picking a path...`);
     return this.decide(p, () => this.pickPath(p, node, opts), opts[0], v => opts.includes(v));
@@ -2156,6 +2267,30 @@ class Board extends Phaser.Scene {
     if (k === 'trap') { G.traps[p.pos] = p.i; this.drawTraps(); this.say(`${p.name} ${you(p) ? 'set' : 'sets'} a trap here.`); await wait(this, 800); }
     return {};
   }
+  /* Bonus stars: a reveal after the last round. Only uses stats every screen agrees on, so online results match. */
+  async bonusStars() {
+    const st = G.stats || newStats(), brawl = G.mode === 'brawl';
+    const list = [['Minigame Star', 'most minigame wins', k => st[k].mg], ['Coin Star', 'most coins collected', k => st[k].got],
+      brawl ? ['KO Star', 'most knockouts', k => G.players[k].kos] : ['Item Star', 'most items used', k => st[k].items]];
+    this.say('Time for the bonus stars!'); SFX.play('fanfare');
+    const dim = this.U(this.add.rectangle(W / 2, H / 2, W, H, 0x0b2240, 0.6).setDepth(60).setAlpha(0)); await tw(this, { targets: dim, alpha: 1, duration: 300 });
+    for (const [name, why, f] of list) {
+      const top = Math.max(...[0, 1, 2, 3].map(f)), who = top > 0 ? [0, 1, 2, 3].filter(k => f(k) === top) : [];
+      const c = this.U(this.add.container(W / 2, 260).setDepth(61).setScale(0)), g = this.add.graphics();
+      g.fillStyle(0xfff4d6).fillRoundedRect(-280, -120, 560, 240, 30); g.lineStyle(6, 0x12355b).strokeRoundedRect(-280, -120, 560, 240, 30);
+      const star = this.add.star(0, -70, 5, 18, 40, 0xffd23f).setStrokeStyle(5, 0xc98a00);
+      c.add([g, star, txt(this, 0, -14, name, 36, '#12355b', { fontStyle: '800' }), txt(this, 0, 22, `for the ${why}`, 18, '#6c584c', { fontStyle: '800' })]);
+      const res = txt(this, 0, 72, '...', 30, '#ff6b4a', { fontStyle: '800' }); c.add(res);
+      SFX.play('whoosh'); await tw(this, { targets: c, scale: 1, duration: 320, ease: 'Back.out' });
+      this.tweens.add({ targets: star, angle: 360, duration: 1200 });
+      for (let k = 0; k < 8; k++) { res.setText(G.players[k % 4].name).setColor(hex(G.players[k % 4].color)); SFX.play('tick'); await wait(this, 90 + k * 25); }
+      if (who.length) { res.setText(who.map(k => G.players[k].name).join(' & ') + ' +1 ★').setColor('#ff6b4a'); who.forEach(k => { G.players[k].stars++; this.bumpCard(G.players[k], '#ffd23f'); }); this.refresh(); SFX.play('star'); FX.confetti(this, W / 2, 200, undefined, 50); }
+      else res.setText('Nobody this time!');
+      FX.punch(this, res, 1.3, 1); await wait(this, 1500);
+      await tw(this, { targets: c, scale: 0, duration: 220, ease: 'Back.in' }); c.destroy();
+    }
+    await tw(this, { targets: dim, alpha: 0, duration: 250 }); dim.destroy();
+  }
   botPlan(p) {
     const has = k => p.items.includes(k), d = G.dist[p.pos], rivalBest = Math.min(...G.players.filter(q => q !== p).map(q => G.dist[q.pos]));
     if (has('potion') && p.hp <= 9) return 'potion';
@@ -2198,7 +2333,7 @@ class Board extends Phaser.Scene {
     let mod = {};
     if (p.bot) {
       this.say(`${p.name} is thinking...`); await wait(this, 450);
-      const k = this.botPlan(p); if (k) mod = await this.useItem(p, k);
+      const k = (DIFF() !== 'easy' || R() < 0.55) ? this.botPlan(p) : null; if (k) mod = await this.useItem(p, k);
     } else {
       this.say(you(p) ? `Your turn! ${G.dist[p.pos]} spaces to the star chest.` : `${p.name}'s turn`);
       const usable = p.items.filter(k => k !== 'shield');
@@ -2275,7 +2410,7 @@ class Board extends Phaser.Scene {
     else t = G.players[await this.decide(p, () => this.pickFrom(rivals.map((r, i) => ({ label: `${r.name} (${r.coins}●)`, value: r.i, fill: r.color, key: 'Digit' + (i + 1) }))), rivals[0].i, v => rivals.some(r => r.i === v))];
     const stake = (G.ev === 'duels' ? 2 : 1) * 6 * spaceMult();
     // The wait before DRAW and the bots' reaction times come from the shared random stream, so every player sees the same duel.
-    const delay = 1400 + Math.floor(R() * 2200), botT = {}; for (const q of [p, t]) if (q.bot) botT[q.i] = 240 + Math.floor(R() * 360);
+    const delay = 1400 + Math.floor(R() * 2200), botT = {}; for (const q of [p, t]) if (q.bot) botT[q.i] = ({ easy: 380, normal: 240, hard: 170 })[DIFF()] + Math.floor(R() * ({ easy: 480, normal: 360, hard: 220 })[DIFF()]);
     this.pace(null);
     const c = this.U(this.add.container(W / 2, 250).setDepth(46).setScale(0));
     const g = this.add.graphics(); g.fillStyle(0x0b2240, 0.95).fillRoundedRect(-300, -130, 600, 260, 30); g.lineStyle(6, 0xff4500).strokeRoundedRect(-300, -130, 600, 260, 30);
@@ -2381,7 +2516,7 @@ class Board extends Phaser.Scene {
       await wait(this, 800);
       G.round++;
       this.results = null;
-      if (G.round > G.maxRounds) { this.say('That was the last round!'); await wait(this, 1200); goScene(this, 'End'); return; }
+      if (G.round > G.maxRounds) { this.say('That was the last round!'); await wait(this, 1200); await this.bonusStars(); goScene(this, 'End'); return; }
       this.refresh();
     }
     this.pace(null);
@@ -2443,7 +2578,13 @@ class Mini extends Phaser.Scene {
   dirFor(k, botFn) {
     if (k === G.me) return this.humanDir();
     if (G.online && !G.bots[k] && !Net.isGone(k)) return Net.inputDir(k);
-    return botFn();
+    const df = DIFF();
+    if (df === 'normal') return botFn();
+    // Easy bots react late and wander; hard bots react a little faster than normal.
+    const c = this._bc || (this._bc = {}), now = this.time.now, e = c[k], hold = df === 'easy' ? 420 : 60;
+    if (e && now - e.t < hold) return e.d;
+    let d = botFn(); if (df === 'easy') { d = { x: d.x * 0.7, y: d.y * 0.7 }; if (Math.random() < 0.22) d = { x: 0, y: 0 }; }
+    c[k] = { t: now, d }; return d;
   }
   pressed(k) {
     if (k === G.me) { const v = this.localPress; this.localPress = false; return v; }
@@ -3162,7 +3303,8 @@ class End extends Phaser.Scene {
       txt(this, 470, y, p.name, 26, hex(p.color), { stroke: '#12355b', strokeThickness: 4 });
       txt(this, 620, y, G.mode === 'brawl' ? `★ ${p.stars}  ● ${p.coins}  KO ${p.kos}` : `★ ${p.stars}   ● ${p.coins}`, 24, '#12355b');
     });
-    button(this, W / 2, 530, 'Back to menu', () => goScene(this, 'Title'), 240);
+    button(this, SITE ? W / 2 - 130 : W / 2, 530, 'Back to menu', () => goScene(this, 'Title'), 240);
+    if (SITE) button(this, W / 2 + 130, 530, 'Share result', () => shareText(this, place === 0 ? `I just won a game of Pip Party with ${G.players[G.me].stars} stars! Can you beat me?` : `I came ${['1st', '2nd', '3rd', '4th'][place]} in Pip Party. Think you can do better?`, W / 2, 30), 240, 0x9b5de5);
     this.cameras.main.fadeIn(400, 11, 34, 64); this._leaving = false;
     FX.confetti(this, W / 2, 140, undefined, 80); SFX.play('win');
     this.time.addEvent({ delay: 900, loop: true, callback: () => FX.confetti(this, Phaser.Math.Between(200, W - 200), 60, undefined, 24) });
@@ -3263,7 +3405,7 @@ class Overlay extends Phaser.Scene {
 const start = () => { if (!window.Phaser) return window.__pipShowError('The game engine did not load. Check your connection or any ad or script blocker, then reload.'); window.pipGame = new Phaser.Game({
   type: Phaser.AUTO, transparent: true, parent: 'game', input: { keyboard: { capture: [32, 37, 38, 39, 40] } }, width: W, height: H, backgroundColor: '#12355b',
   scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_HORIZONTALLY },
-  scene: [Title, Locker, Queue, Board, CoinStorm, BumperRink, TickTock, LanternHunt, PaintGrab, CannonKeeper, GemDig, TileDrop, End, Overlay]
+  scene: [Title, HowTo, Locker, Queue, Board, CoinStorm, BumperRink, TickTock, LanternHunt, PaintGrab, CannonKeeper, GemDig, TileDrop, End, Overlay]
 }); };
 const fontReady = document.fonts ? Promise.race([document.fonts.load('700 24px "Baloo 2"'), new Promise(r => setTimeout(r, 1500))]) : Promise.resolve();
 fontReady.then(start, start);
